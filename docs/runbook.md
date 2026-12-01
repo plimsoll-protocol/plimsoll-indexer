@@ -148,13 +148,15 @@ Other checks:
   `go run ./cmd/plimsoll-indexer verify --sac <SAC> --indexer http://localhost:8080`;
   it exits `0` on match and `1` on mismatch.
 
-`GET /metrics` serves Prometheus gauges in the text exposition format. Today
-that is the RPC drift pair: `plimsoll_rpc_last_seen_ledger{endpoint="…"}`, the
-latest ledger each configured endpoint reported, and
-`plimsoll_rpc_ledger_drift_ledgers`, the spread between the endpoints that
-answered. Alert when the drift stays above `MAX_RPC_DRIFT_LEDGERS`: a lagging
-endpoint serves stale events. Monitoring is otherwise `/healthz`, the API and
-the logs.
+`GET /metrics` serves Prometheus gauges in the text exposition format. They
+include `plimsoll_ingested_ledger`, `plimsoll_ingest_lag_ledgers`, the supply
+post counters, and the RPC drift pair:
+`plimsoll_rpc_last_seen_ledger{endpoint="…"}`, the latest ledger each configured
+endpoint reported, and `plimsoll_rpc_ledger_drift_ledgers`, the spread between
+the endpoints that answered. Alert when the drift stays above
+`MAX_RPC_DRIFT_LEDGERS`: a lagging endpoint serves stale events. Monitoring is
+otherwise `/healthz`, the API and the logs. For a stale-ingest alert, follow
+[diagnosing a stale ingest](runbook-stale-ingest.md) step by step.
 
 ## Logs to watch
 
@@ -197,6 +199,8 @@ posting enabled` with the poster address. An invalid seed stops startup with
 new secret, restart, confirm a post succeeds, then revoke the old reporter.
 
 **Ingestion stalled** (`last_event_age_seconds` high):
+[diagnosing a stale ingest](runbook-stale-ingest.md) covers this in full; in
+short:
 
 1. Check `job failed` entries with `job=ingest`.
 2. Check the RPC is reachable and `STELLAR_RPC_URL`, `COVERAGE_LEDGER_ID` and
