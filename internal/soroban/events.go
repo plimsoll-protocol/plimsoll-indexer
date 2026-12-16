@@ -17,6 +17,7 @@ const (
 	EventReporterSet             = "reporter_set"
 	EventReporterMetadataUpdated = "reporter_metadata_updated"
 	EventReporterRevoked         = "reporter_revoked"
+	EventThresholdsUpdated       = "thresholds_updated"
 )
 
 // Meta is common to every event.
@@ -156,7 +157,7 @@ func Decode(e protocol.EventInfo) (any, error) {
 	case EventReporterRevoked:
 		out := ReporterRevoked{Meta: meta, Reporter: d.topicAddr(1)}
 		return out, d.wrap(e.ID, name)
-	case EventThresholdsUpdated, EventThresholdsUpdated_:
+	case EventThresholdsUpdated:
 		return ThresholdsUpdated{Meta: meta}, d.wrap(e.ID, name)
 	default:
 		return nil, nil

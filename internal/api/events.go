@@ -34,13 +34,13 @@ type streamEvent struct {
 // than delaying ingestion, and reconnects with Last-Event-ID to resume.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if s.Events == nil {
-		writeError(w, http.StatusServiceUnavailable, "event streaming is not configured")
+		writeErrorMessage(w, http.StatusServiceUnavailable, "event streaming is not configured")
 		return
 	}
 	sub, ok := s.Events.Subscribe()
 	if !ok {
 		w.Header().Set("Retry-After", "5")
-		writeError(w, http.StatusServiceUnavailable, "too many event subscribers")
+		writeErrorMessage(w, http.StatusServiceUnavailable, "too many event subscribers")
 		return
 	}
 	defer sub.Close()
