@@ -304,10 +304,10 @@ func saveRawEvent(ctx context.Context, tx pgx.Tx, r soroban.RawEvent) error {
 		topics = []string{}
 	}
 	_, err := tx.Exec(ctx, `
-		INSERT INTO raw_events (id, contract, ledger, closed_at, tx_hash, topics_xdr, value_xdr)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO raw_events (id, contract, ledger, closed_at, tx_hash, topics_xdr, value_xdr, protocol_version)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (id) DO NOTHING`,
-		r.ID, r.Contract, int64(r.Ledger), closedAt, r.TxHash, topics, r.ValueXDR)
+		r.ID, r.Contract, int64(r.Ledger), closedAt, r.TxHash, topics, r.ValueXDR, r.ProtocolVersion)
 	if err != nil {
 		return fmt.Errorf("save raw event %s: %w", r.ID, err)
 	}
@@ -368,7 +368,7 @@ func (s *Store) ReplayRawEvents(ctx context.Context, batchSize int) (ReplayStats
 // in id order. RPC event ids are zero-padded, so id order is chain order.
 func (s *Store) rawEventsAfter(ctx context.Context, after string, limit int) ([]soroban.RawEvent, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, contract, ledger, closed_at, tx_hash, topics_xdr, value_xdr
+		SELECT id, contract, ledger, closed_at, tx_hash, topics_xdr, value_xdr, protocol_version
 		FROM raw_events WHERE id > $1 ORDER BY id LIMIT $2`, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read raw events: %w", err)
@@ -379,7 +379,7 @@ func (s *Store) rawEventsAfter(ctx context.Context, after string, limit int) ([]
 		var r soroban.RawEvent
 		var ledger int64
 		var closedAt *time.Time
-		if err := rows.Scan(&r.ID, &r.Contract, &ledger, &closedAt, &r.TxHash, &r.TopicXDR, &r.ValueXDR); err != nil {
+		if err := rows.Scan(&r.ID, &r.Contract, &ledger, &closedAt, &r.TxHash, &r.TopicXDR, &r.ValueXDR, &r.ProtocolVersion); err != nil {
 			return nil, fmt.Errorf("read raw events: %w", err)
 		}
 		r.Ledger = uint32(ledger)
@@ -447,22 +447,22 @@ func applyEvent(ctx context.Context, tx pgx.Tx, ev any) (bool, error) {
 	case soroban.SupplyPosted:
 		tag, err = tx.Exec(ctx, `
 			INSERT INTO supply_snapshots
-			  (event_id, sac, amount, at_ledger, breakdown_hash, poster, posted_ledger, posted_at, tx_hash, source)
-			VALUES ($1, $2, $3::numeric, $4, $5, $6, $7, $8, $9, 'event')
+			  (event_id, sac, amount, at_ledger, breakdown_hash, poster, posted_ledger, posted_at, tx_hash, source, protocol_version)
+			VALUES ($1, $2, $3::numeric, $4, $5, $6, $7, $8, $9, 'event', $10)
 			ON CONFLICT (event_id) DO NOTHING`,
 			e.ID, e.SAC, e.Amount.String(), int64(e.AtLedger), e.BreakdownHash, e.Poster,
-			int64(e.Ledger), e.ClosedAt, e.TxHash)
+			int64(e.Ledger), e.ClosedAt, e.TxHash, e.ProtocolVersion)
 		if err == nil {
 			err = confirmBreakdown(ctx, tx, e.SAC, e.BreakdownHash)
 		}
 	case soroban.ReservePosted:
 		tag, err = tx.Exec(ctx, `
 			INSERT INTO reserve_reports
-			  (event_id, sac, tier, amount, as_of, reporter, doc_hash, doc_uri, posted_ledger, posted_at, tx_hash, source)
-			VALUES ($1, $2, $3, $4::numeric, $5, $6, $7, $8, $9, $10, $11, 'event')
+			  (event_id, sac, tier, amount, as_of, reporter, doc_hash, doc_uri, posted_ledger, posted_at, tx_hash, source, protocol_version)
+			VALUES ($1, $2, $3, $4::numeric, $5, $6, $7, $8, $9, $10, $11, 'event', $12)
 			ON CONFLICT (event_id) DO NOTHING`,
 			e.ID, e.SAC, int16(e.Tier), e.Amount.String(), e.AsOf, e.Reporter, e.DocHash, e.DocURI,
-			int64(e.Ledger), e.ClosedAt, e.TxHash)
+			int64(e.Ledger), e.ClosedAt, e.TxHash, e.ProtocolVersion)
 	case soroban.ReporterSet:
 		// The order check keeps a replayed historical event from overwriting a
 		// newer registration or revocation; event ids break ties within a
@@ -566,7 +566,7 @@ func (s *Store) EventsSince(ctx context.Context, eventID string, limit int) ([]a
 
 	rows, err = s.pool.Query(ctx, `
 		SELECT event_id, sac, amount::text, at_ledger, breakdown_hash, poster,
-		       posted_ledger, posted_at, tx_hash
+		       posted_ledger, posted_at, tx_hash, protocol_version
 		FROM supply_snapshots
 		WHERE event_id > $1 AND source = 'event'
 		ORDER BY event_id COLLATE "C" LIMIT $2`, eventID, limit)
@@ -578,7 +578,7 @@ func (s *Store) EventsSince(ctx context.Context, eventID string, limit int) ([]a
 		var amount string
 		var atLedger, postedLedger int64
 		if err := rows.Scan(&e.ID, &e.SAC, &amount, &atLedger, &e.BreakdownHash, &e.Poster,
-			&postedLedger, &e.ClosedAt, &e.TxHash); err != nil {
+			&postedLedger, &e.ClosedAt, &e.TxHash, &e.ProtocolVersion); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan supply event: %w", err)
 		}
@@ -598,7 +598,7 @@ func (s *Store) EventsSince(ctx context.Context, eventID string, limit int) ([]a
 
 	rows, err = s.pool.Query(ctx, `
 		SELECT event_id, sac, tier, amount::text, as_of, reporter, doc_hash, doc_uri,
-		       posted_ledger, posted_at, tx_hash
+		       posted_ledger, posted_at, tx_hash, protocol_version
 		FROM reserve_reports
 		WHERE event_id > $1 AND source = 'event'
 		ORDER BY event_id COLLATE "C" LIMIT $2`, eventID, limit)
@@ -611,7 +611,7 @@ func (s *Store) EventsSince(ctx context.Context, eventID string, limit int) ([]a
 		var amount string
 		var postedLedger int64
 		if err := rows.Scan(&e.ID, &e.SAC, &tier, &amount, &e.AsOf, &e.Reporter, &e.DocHash,
-			&e.DocURI, &postedLedger, &e.ClosedAt, &e.TxHash); err != nil {
+			&e.DocURI, &postedLedger, &e.ClosedAt, &e.TxHash, &e.ProtocolVersion); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan reserve event: %w", err)
 		}
@@ -796,7 +796,7 @@ func (s *Store) GetAsset(ctx context.Context, sac string) (coverage.Asset, error
 
 func (s *Store) SupplyHistory(ctx context.Context, sac string, limit int) ([]coverage.Supply, error) {
 	return s.querySupplies(ctx, `
-		SELECT amount::text, at_ledger, posted_at, breakdown_hash, poster, tx_hash, source
+		SELECT amount::text, at_ledger, posted_at, breakdown_hash, poster, tx_hash, source, protocol_version
 		FROM supply_snapshots WHERE sac = $1
 		ORDER BY at_ledger DESC LIMIT $2`, sac, limit)
 }
@@ -817,7 +817,7 @@ func (s *Store) SeriesSupply(ctx context.Context, sac string, from, to time.Time
 		        LIMIT 1
 		    ) latest_before
 		)
-		SELECT amount::text, at_ledger, posted_at, breakdown_hash, poster, tx_hash, source
+		SELECT amount::text, at_ledger, posted_at, breakdown_hash, poster, tx_hash, source, protocol_version
 		FROM supply_snapshots WHERE event_id IN (SELECT event_id FROM needed)
 		ORDER BY posted_at, at_ledger`, sac, from, to)
 }
@@ -833,7 +833,7 @@ func (s *Store) querySupplies(ctx context.Context, sql string, args ...any) ([]c
 		var sp coverage.Supply
 		var amount string
 		var ledger int64
-		if err := rows.Scan(&amount, &ledger, &sp.PostedAt, &sp.BreakdownHash, &sp.Poster, &sp.TxHash, &sp.Source); err != nil {
+		if err := rows.Scan(&amount, &ledger, &sp.PostedAt, &sp.BreakdownHash, &sp.Poster, &sp.TxHash, &sp.Source, &sp.ProtocolVersion); err != nil {
 			return nil, err
 		}
 		n, err := parseAmount(amount)
@@ -863,11 +863,11 @@ func (s *Store) LatestSupply(ctx context.Context, sac string) (*coverage.Supply,
 	var ledger int64
 	err := s.pool.QueryRow(ctx, `
 		SELECT supply_amount::text, supply_ledger, supply_posted_at,
-		       breakdown_hash, poster, supply_tx_hash, supply_source
+		       breakdown_hash, poster, supply_tx_hash, supply_source, supply_protocol_version
 		FROM latest_coverage
 		WHERE sac = $1 AND supply_amount IS NOT NULL
 		LIMIT 1`, sac).
-		Scan(&amount, &ledger, &sp.PostedAt, &sp.BreakdownHash, &sp.Poster, &sp.TxHash, &sp.Source)
+		Scan(&amount, &ledger, &sp.PostedAt, &sp.BreakdownHash, &sp.Poster, &sp.TxHash, &sp.Source, &sp.ProtocolVersion)
 	if err == nil {
 		if sp.Amount, err = parseAmount(amount); err != nil {
 			return nil, fmt.Errorf("latest supply for %s: %w", sac, err)
@@ -896,7 +896,7 @@ func (s *Store) LatestSupplies(ctx context.Context, sacs []string) (map[string]*
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT DISTINCT ON (sac)
-		       sac, amount::text, at_ledger, posted_at, breakdown_hash, poster, tx_hash, source
+		       sac, amount::text, at_ledger, posted_at, breakdown_hash, poster, tx_hash, source, protocol_version
 		FROM supply_snapshots
 		WHERE sac = ANY($1)
 		ORDER BY sac, at_ledger DESC`, sacs)
@@ -909,7 +909,7 @@ func (s *Store) LatestSupplies(ctx context.Context, sacs []string) (map[string]*
 		var sp coverage.Supply
 		var amount string
 		var ledger int64
-		if err := rows.Scan(&sac, &amount, &ledger, &sp.PostedAt, &sp.BreakdownHash, &sp.Poster, &sp.TxHash, &sp.Source); err != nil {
+		if err := rows.Scan(&sac, &amount, &ledger, &sp.PostedAt, &sp.BreakdownHash, &sp.Poster, &sp.TxHash, &sp.Source, &sp.ProtocolVersion); err != nil {
 			return nil, err
 		}
 		n, err := parseAmount(amount)
@@ -935,7 +935,7 @@ func (s *Store) LatestReportsBySAC(ctx context.Context, sacs []string) (map[stri
 	rows, err := s.pool.Query(ctx, `
 		SELECT DISTINCT ON (sac, tier)
 		       sac, tier, amount::text, as_of, posted_at, reporter, doc_hash, doc_uri, tx_hash, source,
-		       COALESCE(doc_check, '')
+		       COALESCE(doc_check, ''), protocol_version
 		FROM reserve_reports
 		WHERE sac = ANY($1)
 		ORDER BY sac, tier, as_of DESC`, sacs)
@@ -948,7 +948,7 @@ func (s *Store) LatestReportsBySAC(ctx context.Context, sacs []string) (map[stri
 		var r coverage.Report
 		var tier int16
 		var amount string
-		if err := rows.Scan(&sac, &tier, &amount, &r.AsOf, &r.PostedAt, &r.Reporter, &r.DocHash, &r.DocURI, &r.TxHash, &r.Source, &r.DocCheck); err != nil {
+		if err := rows.Scan(&sac, &tier, &amount, &r.AsOf, &r.PostedAt, &r.Reporter, &r.DocHash, &r.DocURI, &r.TxHash, &r.Source, &r.DocCheck, &r.ProtocolVersion); err != nil {
 			return nil, err
 		}
 		r.Tier = uint32(tier)
@@ -973,7 +973,7 @@ func (s *Store) LatestReportsBySAC(ctx context.Context, sacs []string) (map[stri
 // so LIMIT stops the scan early instead of sorting the whole history.
 const reportHistorySQL = `
 	SELECT tier, amount::text, as_of, posted_at, reporter, doc_hash, doc_uri, tx_hash, source,
-	       COALESCE(doc_check, '')
+	       COALESCE(doc_check, ''), protocol_version
 	FROM reserve_reports WHERE sac = $1
 	ORDER BY posted_ledger DESC, as_of DESC LIMIT $2`
 
@@ -1046,10 +1046,10 @@ func (s *Store) AuditHistory(ctx context.Context, sac string, after *AuditCursor
 // instead of reading and sorting every report it has ever posted.
 const latestReportsSQL = `
 	SELECT r.tier, r.amount::text, r.as_of, r.posted_at, r.reporter, r.doc_hash, r.doc_uri, r.tx_hash, r.source,
-	       COALESCE(r.doc_check, '')
+	       COALESCE(r.doc_check, ''), r.protocol_version
 	FROM (VALUES (1::smallint), (2::smallint), (3::smallint)) AS wanted(tier)
 	CROSS JOIN LATERAL (
-		SELECT tier, amount, as_of, posted_at, reporter, doc_hash, doc_uri, tx_hash, source, doc_check
+		SELECT tier, amount, as_of, posted_at, reporter, doc_hash, doc_uri, tx_hash, source, doc_check, protocol_version
 		FROM reserve_reports
 		WHERE sac = $1 AND tier = wanted.tier
 		ORDER BY as_of DESC
@@ -1151,7 +1151,7 @@ func (s *Store) SeriesReports(ctx context.Context, sac string, from, to time.Tim
 		    ) latest_before
 		)
 		SELECT tier, amount::text, as_of, posted_at, reporter, doc_hash, doc_uri, tx_hash, source,
-		       COALESCE(doc_check, '')
+		       COALESCE(doc_check, ''), protocol_version
 		FROM reserve_reports WHERE event_id IN (SELECT event_id FROM needed)
 		ORDER BY posted_at, as_of`, sac, from, to)
 }
@@ -1214,7 +1214,7 @@ func (s *Store) BatchCoverage(ctx context.Context, sacs []string) (map[string]Co
 		),
 		latest_supply AS (
 			SELECT DISTINCT ON (sac) sac, amount::text AS amount, at_ledger, posted_at,
-			       breakdown_hash, poster, tx_hash, source
+			       breakdown_hash, poster, tx_hash, source, protocol_version
 			FROM supply_snapshots
 			WHERE sac = ANY($1::text[])
 			ORDER BY sac, at_ledger DESC
@@ -1222,7 +1222,7 @@ func (s *Store) BatchCoverage(ctx context.Context, sacs []string) (map[string]Co
 		latest_reports AS (
 			SELECT DISTINCT ON (sac, tier) sac, tier, amount::text AS amount, as_of,
 			       posted_at, reporter, doc_hash, doc_uri, tx_hash, source,
-			       COALESCE(doc_check, '') AS doc_check
+			       COALESCE(doc_check, '') AS doc_check, protocol_version
 			FROM reserve_reports
 			WHERE sac = ANY($1::text[])
 			ORDER BY sac, tier, as_of DESC
@@ -1244,7 +1244,8 @@ func (s *Store) BatchCoverage(ctx context.Context, sacs []string) (map[string]Co
 		       COALESCE(latest_reports.doc_uri, ''),
 		       COALESCE(latest_reports.tx_hash, ''),
 		       COALESCE(latest_reports.source, ''),
-		       COALESCE(latest_reports.doc_check, '')
+		       COALESCE(latest_reports.doc_check, ''),
+		       latest_supply.protocol_version, latest_reports.protocol_version
 		FROM requested
 		LEFT JOIN latest_supply USING (sac)
 		LEFT JOIN latest_reports USING (sac)
@@ -1260,9 +1261,11 @@ func (s *Store) BatchCoverage(ctx context.Context, sacs []string) (map[string]Co
 		var tier int16
 		var reportAmount, reporter, docHash, docURI, reportTxHash, reportSource, docCheck string
 		var reportAsOf, reportPostedAt time.Time
+		var supplyVersion, reportVersion *string
 		if err := rows.Scan(
 			&sac, &supplyAmount, &supplyLedger, &supplyPostedAt, &breakdownHash, &poster, &supplyTxHash, &supplySource,
 			&tier, &reportAmount, &reportAsOf, &reportPostedAt, &reporter, &docHash, &docURI, &reportTxHash, &reportSource, &docCheck,
+			&supplyVersion, &reportVersion,
 		); err != nil {
 			return nil, fmt.Errorf("scan batch coverage: %w", err)
 		}
@@ -1281,6 +1284,8 @@ func (s *Store) BatchCoverage(ctx context.Context, sacs []string) (map[string]Co
 				Poster:        poster,
 				TxHash:        supplyTxHash,
 				Source:        supplySource,
+
+				ProtocolVersion: supplyVersion,
 			}
 		}
 		if tier != 0 {
@@ -1299,6 +1304,8 @@ func (s *Store) BatchCoverage(ctx context.Context, sacs []string) (map[string]Co
 				TxHash:   reportTxHash,
 				Source:   reportSource,
 				DocCheck: docCheck,
+
+				ProtocolVersion: reportVersion,
 			}
 		}
 		out[sac] = data
@@ -1320,7 +1327,7 @@ func (s *Store) queryReports(ctx context.Context, sql string, args ...any) ([]co
 		var r coverage.Report
 		var tier int16
 		var amount string
-		if err := rows.Scan(&tier, &amount, &r.AsOf, &r.PostedAt, &r.Reporter, &r.DocHash, &r.DocURI, &r.TxHash, &r.Source, &r.DocCheck); err != nil {
+		if err := rows.Scan(&tier, &amount, &r.AsOf, &r.PostedAt, &r.Reporter, &r.DocHash, &r.DocURI, &r.TxHash, &r.Source, &r.DocCheck, &r.ProtocolVersion); err != nil {
 			return nil, err
 		}
 		n, err := parseAmount(amount)

@@ -175,6 +175,8 @@ func renderEvent(ev any) (streamEvent, bool) {
 			Poster:        e.Poster,
 			TxHash:        e.TxHash,
 			Source:        "event",
+
+			ProtocolVersion: e.ProtocolVersion,
 		}))
 	case soroban.ReservePosted:
 		id = e.ID
@@ -189,6 +191,8 @@ func renderEvent(ev any) (streamEvent, bool) {
 			DocURI:   e.DocURI,
 			TxHash:   e.TxHash,
 			Source:   "event",
+
+			ProtocolVersion: e.ProtocolVersion,
 		}))
 	default:
 		// reporter_set and reporter_revoked are not part of the stream.

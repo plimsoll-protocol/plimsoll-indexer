@@ -1560,6 +1560,13 @@ components:
         tx_hash:
           type: string
           example: "tx123..."
+        protocol_version:
+          type: [string, "null"]
+          example: "1.2.0"
+          description: >
+            Semver of the Plimsoll protocol the event was written under. null when
+            the contract did not send one, or the row was read back from contract
+            state.
       required:
         - amount
         - ledger
@@ -1567,6 +1574,7 @@ components:
         - breakdown_hash
         - poster
         - tx_hash
+        - protocol_version
     Report:
       type: object
       properties:
@@ -1601,6 +1609,13 @@ components:
           type: [string, "null"]
           description: "Document hash check result, or null if not yet checked."
           enum: [match, mismatch, unreachable, null]
+        protocol_version:
+          type: [string, "null"]
+          example: "1.2.0"
+          description: >
+            Semver of the Plimsoll protocol the event was written under. null when
+            the contract did not send one, or the row was read back from contract
+            state.
       required:
         - tier
         - amount
@@ -1611,6 +1626,7 @@ components:
         - doc_uri
         - tx_hash
         - doc_check
+        - protocol_version
     Coverage:
       type: object
       properties:

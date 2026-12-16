@@ -27,6 +27,9 @@ type Meta struct {
 	ClosedAt time.Time
 	TxHash   string
 	Contract string
+	// ProtocolVersion is the semver the event says it was written under, nil
+	// when it does not say.
+	ProtocolVersion *string
 }
 
 // EventMeta returns the metadata every Plimsoll event carries, so callers can
@@ -114,6 +117,8 @@ func Decode(e protocol.EventInfo) (any, error) {
 		ClosedAt: closedAt.UTC(),
 		TxHash:   e.TransactionHash,
 		Contract: e.ContractID,
+
+		ProtocolVersion: protocolVersion(value),
 	}
 
 	d := decoder{topics: topics}
