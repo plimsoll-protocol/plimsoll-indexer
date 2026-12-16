@@ -277,6 +277,8 @@ func (in *Ingester) countEvents(events []any) {
 			metrics.EventsIngestedTotal.WithLabelValues("reporter_set").Inc()
 		case soroban.ReporterRevoked:
 			metrics.EventsIngestedTotal.WithLabelValues("reporter_revoked").Inc()
+		case soroban.StakeChanged:
+			metrics.EventsIngestedTotal.WithLabelValues("stake_changed").Inc()
 		}
 	}
 }

@@ -720,6 +720,31 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /v1/assets/{sac}/credibility-weights:
+    get:
+      summary: Get each reporter's share of the stake behind an asset's reports
+      description: >
+        Lists the reporters who have posted a reserve report for the asset at
+        min_tier or stronger and are still registered, with the stake the reporter
+        registry tracks for them and their share of the total, largest first. A
+        reporter whose stake is not known is listed with null stake and weight_bps and
+        left out of total_stake. Informational: the contract's coverage figure is not
+        weighted by stake.
+      operationId: getCredibilityWeights
+      parameters:
+        - $ref: '#/components/parameters/SAC'
+        - $ref: '#/components/parameters/MinTier'
+      responses:
+        '200':
+          description: Stake-weighted share per reporter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CredibilityWeights'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '404':
+          $ref: '#/components/responses/AssetNotFound'
   /v1/assets/{sac}/vault:
     get:
       summary: Get indexed vault metadata for an asset
@@ -1824,6 +1849,54 @@ components:
           type: string
           format: date-time
       required: [type, actor, ledger, timestamp]
+    CredibilityWeights:
+      type: object
+      properties:
+        sac:
+          type: string
+        min_tier:
+          type: string
+          enum: [transcribed, issuer_signed, auditor_signed]
+        total_stake:
+          type: string
+          description: Sum of the known stakes listed, in the registry's smallest unit.
+          example: "400"
+        reporters:
+          type: array
+          items:
+            $ref: '#/components/schemas/CredibilityWeight'
+      required: [sac, min_tier, total_stake, reporters]
+    CredibilityWeight:
+      type: object
+      properties:
+        reporter:
+          type: string
+          example: "GAUD..."
+        name:
+          type: [string, "null"]
+          example: "Acme"
+        tier:
+          type: string
+          enum: [transcribed, issuer_signed, auditor_signed]
+          description: Strongest tier the reporter has reported at for this asset.
+        report_count:
+          type: integer
+          example: 3
+        last_report_as_of:
+          type: string
+          format: date-time
+        stake:
+          type: [string, "null"]
+          description: Stake tracked by the registry, in its smallest unit; null when not known.
+          example: "300"
+        weight_bps:
+          type: [integer, "null"]
+          description: >
+            stake over total_stake in basis points, rounded down, so the shares can
+            add up to slightly under 10000. null when the stake is not known or
+            total_stake is zero.
+          example: 7500
+      required: [reporter, name, tier, report_count, last_report_as_of, stake, weight_bps]
     Dispute:
       type: object
       properties:

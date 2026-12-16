@@ -500,6 +500,19 @@ func applyEvent(ctx context.Context, tx pgx.Tx, ev any) (bool, error) {
 			WHERE address = $1
 			  AND (updated_ledger, updated_event_id) <= ($2, $4)`,
 			e.Reporter, int64(e.Ledger), e.ClosedAt, e.ID)
+	case soroban.StakeChanged:
+		// Strictly newer only: a replayed event must not undo a correction the
+		// reconciler has made since.
+		tag, err = tx.Exec(ctx, `
+			INSERT INTO reporter_stakes (address, stake, updated_ledger, updated_event_id, updated_at, source)
+			VALUES ($1, $2::numeric, $3, $4, $5, 'event')
+			ON CONFLICT (address) DO UPDATE
+			SET stake = EXCLUDED.stake, updated_ledger = EXCLUDED.updated_ledger,
+			    updated_event_id = EXCLUDED.updated_event_id, updated_at = EXCLUDED.updated_at,
+			    source = EXCLUDED.source
+			WHERE (EXCLUDED.updated_ledger, EXCLUDED.updated_event_id) >
+			      (reporter_stakes.updated_ledger, reporter_stakes.updated_event_id)`,
+			e.Reporter, e.NewStake.String(), int64(e.Ledger), e.ID, e.ClosedAt)
 	case soroban.ThresholdsUpdated:
 		// Acknowledged idempotently; there is no table for it yet.
 		return false, nil
@@ -1779,11 +1792,12 @@ type ReplaySummary struct {
 	Reports   int
 	Reporters int
 	Revoked   int
+	Stakes    int
 }
 
 // Total is the number of events in the summary.
 func (s ReplaySummary) Total() int {
-	return s.Assets + s.Supplies + s.Reports + s.Reporters + s.Revoked
+	return s.Assets + s.Supplies + s.Reports + s.Reporters + s.Revoked + s.Stakes
 }
 
 // Add accumulates another summary.
@@ -1793,6 +1807,7 @@ func (s *ReplaySummary) Add(other ReplaySummary) {
 	s.Reports += other.Reports
 	s.Reporters += other.Reporters
 	s.Revoked += other.Revoked
+	s.Stakes += other.Stakes
 }
 
 // SummarizeReplay counts the events a replay would apply, without touching the
@@ -1811,6 +1826,8 @@ func SummarizeReplay(events []any) ReplaySummary {
 			summary.Reporters++
 		case soroban.ReporterRevoked:
 			summary.Revoked++
+		case soroban.StakeChanged:
+			summary.Stakes++
 		}
 	}
 	return summary

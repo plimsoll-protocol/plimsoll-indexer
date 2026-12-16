@@ -18,6 +18,7 @@ const (
 	EventReporterMetadataUpdated = "reporter_metadata_updated"
 	EventReporterRevoked         = "reporter_revoked"
 	EventThresholdsUpdated       = "thresholds_updated"
+	EventStakeChanged            = "stake_changed"
 )
 
 // Meta is common to every event.
@@ -82,6 +83,15 @@ type ReporterMetadataUpdated struct {
 type ReporterRevoked struct {
 	Meta
 	Reporter string
+}
+
+// StakeChanged is a change to the stake the registry tracks for a reporter,
+// raised by top_up_stake, reduce_stake and, with NewStake zero, revoke.
+type StakeChanged struct {
+	Meta
+	Reporter string
+	OldStake *big.Int
+	NewStake *big.Int
 }
 
 type ThresholdsUpdated struct {
@@ -161,6 +171,12 @@ func Decode(e protocol.EventInfo) (any, error) {
 		return out, d.wrap(e.ID, name)
 	case EventReporterRevoked:
 		out := ReporterRevoked{Meta: meta, Reporter: d.topicAddr(1)}
+		return out, d.wrap(e.ID, name)
+	case EventStakeChanged:
+		f := d.fields(value)
+		out := StakeChanged{Meta: meta, Reporter: d.topicAddr(1)}
+		out.OldStake = d.i128(f, "old_stake")
+		out.NewStake = d.i128(f, "new_stake")
 		return out, d.wrap(e.ID, name)
 	case EventThresholdsUpdated:
 		return ThresholdsUpdated{Meta: meta}, d.wrap(e.ID, name)

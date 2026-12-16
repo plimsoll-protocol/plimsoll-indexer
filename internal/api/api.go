@@ -59,6 +59,8 @@ type Reader interface {
 	SeriesSupply(ctx context.Context, sac string, from, to time.Time) ([]coverage.Supply, error)
 	SeriesReports(ctx context.Context, sac string, from, to time.Time) ([]coverage.Report, error)
 	ReportHistoryCount(ctx context.Context, sac string) (int64, error)
+	// AssetReporterStakes backs the per-asset credibility weights.
+	AssetReporterStakes(ctx context.Context, sac string, minTier uint32) ([]coverage.ReporterStake, error)
 	Disputes(ctx context.Context, sac, status string, limit, offset int) ([]coverage.Dispute, error)
 	Reporters(ctx context.Context, includeDeleted bool) ([]coverage.Reporter, error)
 	Breakdown(ctx context.Context, hash string) ([]byte, error)

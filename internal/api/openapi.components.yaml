@@ -410,6 +410,54 @@ schemas:
         type: string
         format: date-time
     required: [type, actor, ledger, timestamp]
+  CredibilityWeights:
+    type: object
+    properties:
+      sac:
+        type: string
+      min_tier:
+        type: string
+        enum: [transcribed, issuer_signed, auditor_signed]
+      total_stake:
+        type: string
+        description: Sum of the known stakes listed, in the registry's smallest unit.
+        example: "400"
+      reporters:
+        type: array
+        items:
+          $ref: '#/components/schemas/CredibilityWeight'
+    required: [sac, min_tier, total_stake, reporters]
+  CredibilityWeight:
+    type: object
+    properties:
+      reporter:
+        type: string
+        example: "GAUD..."
+      name:
+        type: [string, "null"]
+        example: "Acme"
+      tier:
+        type: string
+        enum: [transcribed, issuer_signed, auditor_signed]
+        description: Strongest tier the reporter has reported at for this asset.
+      report_count:
+        type: integer
+        example: 3
+      last_report_as_of:
+        type: string
+        format: date-time
+      stake:
+        type: [string, "null"]
+        description: Stake tracked by the registry, in its smallest unit; null when not known.
+        example: "300"
+      weight_bps:
+        type: [integer, "null"]
+        description: >
+          stake over total_stake in basis points, rounded down, so the shares can
+          add up to slightly under 10000. null when the stake is not known or
+          total_stake is zero.
+        example: 7500
+    required: [reporter, name, tier, report_count, last_report_as_of, stake, weight_bps]
   Dispute:
     type: object
     properties:

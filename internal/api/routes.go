@@ -812,6 +812,35 @@ responses:
 		},
 		{
 			Method:  "GET",
+			Pattern: "/v1/assets/{sac}/credibility-weights",
+			Handle:  (*Server).credibilityWeights,
+			Doc: `
+summary: Get each reporter's share of the stake behind an asset's reports
+description: >
+  Lists the reporters who have posted a reserve report for the asset at
+  min_tier or stronger and are still registered, with the stake the reporter
+  registry tracks for them and their share of the total, largest first. A
+  reporter whose stake is not known is listed with null stake and weight_bps and
+  left out of total_stake. Informational: the contract's coverage figure is not
+  weighted by stake.
+operationId: getCredibilityWeights
+parameters:
+  - $ref: '#/components/parameters/SAC'
+  - $ref: '#/components/parameters/MinTier'
+responses:
+  '200':
+    description: Stake-weighted share per reporter
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/CredibilityWeights'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    $ref: '#/components/responses/AssetNotFound'`,
+		},
+		{
+			Method:  "GET",
 			Pattern: "/v1/assets/{sac}/vault",
 			Handle:  (*Server).getAssetVault,
 			Doc: `

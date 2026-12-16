@@ -63,6 +63,7 @@ type fake struct {
 	vaults        map[string]coverage.Vault
 	tomlSnapshots map[string]coverage.IssuerTomlSnapshot
 	audit         []store.AuditEvent
+	stakes        map[string][]coverage.ReporterStake
 	stats         store.Stats
 	// reporterList replaces the default reporter when set.
 	reporterList []coverage.Reporter
@@ -87,6 +88,15 @@ type fake struct {
 	statsCalls         int
 }
 
+func (f *fake) AssetReporterStakes(_ context.Context, s string, minTier uint32) ([]coverage.ReporterStake, error) {
+	var out []coverage.ReporterStake
+	for _, r := range f.stakes[s] {
+		if r.Tier >= minTier {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
 func (f *fake) Ping(context.Context) error { return nil }
 
 func (f *fake) ListAssets(context.Context) ([]coverage.Asset, error) {

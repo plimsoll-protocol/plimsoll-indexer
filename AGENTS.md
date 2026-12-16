@@ -38,6 +38,7 @@ internal/api/           HTTP handlers (Go 1.22 mux patterns)
 | `reporter_set` | sym, reporter | role u32, name string |
 | `reporter_metadata_updated` | sym, reporter | name symbol?, website_uri string?, contact_hash bytes? |
 | `reporter_revoked` | sym, reporter | — |
+| `stake_changed` | sym, reporter | old_stake i128, new_stake i128 |
 
 Any of them may also carry `protocol_version`, a semver string, in its data map
 (plimsoll-contracts#287). It is stored per event record and is `NULL` when the

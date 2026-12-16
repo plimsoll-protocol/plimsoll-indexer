@@ -1,6 +1,7 @@
 package soroban
 
 import (
+	"math/big"
 	"testing"
 
 	protocol "github.com/stellar/go-stellar-sdk/protocols/rpc"
@@ -84,5 +85,35 @@ func TestProtocolVersionIsOptional(t *testing.T) {
 				t.Error("raw event does not keep the data as received")
 			}
 		})
+	}
+}
+
+func TestDecodeStakeChanged(t *testing.T) {
+	info := versionedRevocation(t, xdr.ScVal{Type: xdr.ScValTypeScvVoid})
+	name := xdr.ScSymbol(EventStakeChanged)
+	topic, err := xdr.MarshalBase64(xdr.ScVal{Type: xdr.ScValTypeScvSymbol, Sym: &name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := func(field string, n int64) xdr.ScMapEntry {
+		v, err := I128Val(big.NewInt(n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := xdr.ScSymbol(field)
+		return xdr.ScMapEntry{Key: xdr.ScVal{Type: xdr.ScValTypeScvSymbol, Sym: &key}, Val: v}
+	}
+	info.TopicXDR[0] = topic
+	if info.ValueXDR, err = xdr.MarshalBase64(dataMap(entry("new_stake", 750), entry("old_stake", 500))); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := Decode(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := ev.(StakeChanged)
+	if !ok || got.OldStake.Int64() != 500 || got.NewStake.Int64() != 750 ||
+		got.Reporter != "GDACI55IMI5DDZWMZ2EAXWK57AV75VE4626YYBAHQJYDV7QFPNNFK6HJ" {
+		t.Fatalf("decoded %+v", ev)
 	}
 }
