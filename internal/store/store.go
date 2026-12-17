@@ -444,6 +444,9 @@ func applyEvent(ctx context.Context, tx pgx.Tx, ev any) (bool, error) {
 			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (sac) DO NOTHING`,
 			e.SAC, e.Code, e.Issuer, int64(e.Ledger), e.ClosedAt, e.ID)
+	case soroban.AssetAliased, soroban.AssetTagsUpdated, soroban.AssetFrozen, soroban.AssetUnfrozen:
+		// Succession, tags and freezes (asset_state.go).
+		tag, err = applyAssetEvent(ctx, tx, ev)
 	case soroban.SupplyPosted:
 		tag, err = tx.Exec(ctx, `
 			INSERT INTO supply_snapshots
