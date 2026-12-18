@@ -169,6 +169,163 @@ schemas:
               type: string
           required: [sac, report_as_of, disputer, hold_until_ledger, opened_ledger, opened_at, tx_hash]
     required: [address, locked, unlock_ledger, as_of_ledger, disputes]
+  CoverageFloor:
+    type: object
+    description: >
+      The minimum coverage an asset's policy requires of it, derived from the
+      active asset groups the coverage ledger has put it in.
+    properties:
+      sac:
+        type: string
+      floor_bps:
+        type: [integer, "null"]
+        description: >
+          Strictest min_coverage_bps among the asset's active groups; null when
+          no active group names the asset
+      coverage_bps:
+        type: [integer, "null"]
+        description: The asset's current coverage, null until it has both a supply snapshot and a qualifying report
+      meets_floor:
+        type: [boolean, "null"]
+        description: Whether coverage_bps is at or above floor_bps; null when either is unknown
+      groups:
+        type: array
+        description: The asset's active groups, strictest policy first
+        items:
+          type: object
+          properties:
+            group_id:
+              type: string
+            min_coverage_bps:
+              type: integer
+            updated_ledger:
+              type: integer
+            updated_at:
+              type: string
+              format: date-time
+          required: [group_id, min_coverage_bps, updated_ledger, updated_at]
+    required: [sac, floor_bps, coverage_bps, meets_floor, groups]
+  ReporterCadence:
+    type: object
+    description: >
+      When a reporter's next reserve report falls due for each asset they
+      cover, derived from the indexer's reporter staleness threshold.
+    properties:
+      address:
+        type: string
+      interval_seconds:
+        type: [integer, "null"]
+        description: The staleness threshold deadlines are measured with; null when the check is disabled
+      next_due_at:
+        type: [string, "null"]
+        format: date-time
+        description: Soonest deadline across the reporter's assets; null with no interval or no reports
+      next_due_sac:
+        type: [string, "null"]
+        description: The asset next_due_at belongs to
+      overdue:
+        type: boolean
+        description: Whether at least one asset is past its deadline
+      overdue_count:
+        type: integer
+      as_of:
+        type: string
+        format: date-time
+        description: The time the deadlines were evaluated against
+      assets:
+        type: array
+        description: One entry per asset the reporter has reported on, soonest deadline first
+        items:
+          type: object
+          properties:
+            sac:
+              type: string
+            tier:
+              type: string
+              description: Tier of this reporter's most recent report for the asset
+            last_report_as_of:
+              type: string
+              format: date-time
+            last_report_posted_at:
+              type: string
+              format: date-time
+            due_at:
+              type: [string, "null"]
+              format: date-time
+            overdue:
+              type: boolean
+            overdue_by_seconds:
+              type: [integer, "null"]
+          required:
+            - sac
+            - tier
+            - last_report_as_of
+            - last_report_posted_at
+            - due_at
+            - overdue
+            - overdue_by_seconds
+    required:
+      - address
+      - interval_seconds
+      - next_due_at
+      - next_due_sac
+      - overdue
+      - overdue_count
+      - as_of
+      - assets
+  Surplus:
+    type: object
+    description: >
+      One capture of an asset's coverage sitting above the floor its active
+      groups require of it.
+    properties:
+      sac:
+        type: string
+      group_id:
+        type: string
+        description: The group whose policy set the binding floor
+      coverage_bps:
+        type: integer
+      floor_bps:
+        type: integer
+      surplus_bps:
+        type: integer
+        description: coverage_bps minus floor_bps; always greater than zero
+      surplus_amount:
+        type: string
+        description: Reserves beyond what the floor requires, in the asset's own units
+      supply_amount:
+        type: string
+      reserve_amount:
+        type: string
+      tier:
+        type: string
+        description: Tier of the report the coverage figure came from
+      as_of:
+        type: string
+        format: date-time
+      ledger:
+        type: integer
+      closed_at:
+        type: string
+        format: date-time
+      event_id:
+        type: string
+        description: The event that moved the asset's coverage to this surplus
+    required:
+      - sac
+      - group_id
+      - coverage_bps
+      - floor_bps
+      - surplus_bps
+      - surplus_amount
+      - supply_amount
+      - reserve_amount
+      - tier
+      - as_of
+      - ledger
+      - closed_at
+      - event_id
   ReporterAnchor:
     type: [object, "null"]
     description: >

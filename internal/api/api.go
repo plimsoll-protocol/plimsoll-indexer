@@ -155,6 +155,12 @@ type Server struct {
 	// not wait on connections that never go idle.
 	Done <-chan struct{}
 
+	// ReporterInterval is REPORTER_STALE_THRESHOLD: how old a reporter's
+	// latest report for an asset may be before it counts as stale. It is the
+	// interval GET /v1/reporters/{address}/cadence turns into deadlines
+	// (#274). Zero means the check is disabled and nothing is ever due.
+	ReporterInterval time.Duration
+
 	// Gauges are the figures the workers publish, such as RPC ledger drift.
 	// Metrics is the ingest, poster and request instrumentation METRICS_ENABLED
 	// turns on. /metrics serves whichever are set and answers 404 with neither.

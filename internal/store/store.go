@@ -284,6 +284,12 @@ func (s *Store) ApplyEvents(ctx context.Context, name, cursor string, ledger uin
 		if err := refreshLatestCoverage(ctx, tx); err != nil {
 			return err
 		}
+		// #273: excess coverage is derived from the figures this batch just
+		// wrote, so it is captured here rather than recomputed at read time,
+		// where a later snapshot would already have replaced them.
+		if err := captureSurplus(ctx, tx, events); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err

@@ -812,6 +812,88 @@ responses:
 		},
 		{
 			Method:  "GET",
+			Pattern: "/v1/assets/{sac}/floor",
+			Handle:  (*Server).floor,
+			Doc: `
+summary: Get the coverage floor configured for an asset
+description: >
+  The minimum coverage the asset's policy requires of it, in basis points.
+  It comes from the asset groups the coverage ledger has put the asset in:
+  each active group carries a min_coverage_bps, an asset in several groups has
+  to satisfy all of them, so floor_bps is the strictest of them and groups
+  lists the ones it came from. floor_bps is null when no active group names the
+  asset, which is the case for most assets; a removed group requires nothing of
+  its former members and is left out. coverage_bps is the asset's current
+  coverage for comparison, and meets_floor is null when either figure is
+  unknown rather than guessing.
+operationId: getAssetCoverageFloor
+parameters:
+  - $ref: '#/components/parameters/SAC'
+responses:
+  '200':
+    description: The asset's configured coverage floor
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/CoverageFloor'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    $ref: '#/components/responses/AssetNotFound'
+  '501':
+    description: The configured store does not index asset groups
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/assets/{sac}/surplus",
+			Handle:  (*Server).surplus,
+			Doc: `
+summary: Get an asset's excess coverage over its configured floor
+description: >
+  Each row is a point at which the asset's coverage stood above the floor its
+  active groups require of it, newest first. Captured when the supply snapshot
+  or reserve report that produced it was indexed, not computed on read: the
+  next supply post replaces the figures behind a surplus, so only a capture can
+  answer when and by how much. surplus_bps is coverage_bps minus floor_bps and
+  surplus_amount the reserves beyond what the floor requires, in the asset's
+  own units. group_id is the group whose policy set the binding floor. An
+  asset in no active group, or never above its floor, has no rows.
+operationId: getAssetSurplus
+parameters:
+  - $ref: '#/components/parameters/SAC'
+  - $ref: '#/components/parameters/Limit'
+responses:
+  '200':
+    description: The asset's captured excess coverage
+    content:
+      application/json:
+        schema:
+          type: object
+          properties:
+            sac:
+              type: string
+            surplus:
+              type: array
+              items:
+                $ref: '#/components/schemas/Surplus'
+          required: [sac, surplus]
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    $ref: '#/components/responses/AssetNotFound'
+  '501':
+    description: The configured store does not capture surplus
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
 			Pattern: "/v1/assets/{sac}/credibility-weights",
 			Handle:  (*Server).credibilityWeights,
 			Doc: `
@@ -1227,6 +1309,48 @@ responses:
     $ref: '#/components/responses/InvalidRequest'
   '404':
     description: No reporter with this address is indexed
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/reporters/{address}/cadence",
+			Handle:  (*Server).cadence,
+			Doc: `
+summary: Get when a reporter's next reserve report falls due
+description: >
+  A reporter keeps an asset's coverage alive by posting a reserve figure at
+  least as often as the indexer's reporter staleness threshold; past that the
+  figure is stale and the asset stops counting as covered however large the
+  reserve is. This turns that threshold into the dates it implies: a deadline
+  per asset the reporter covers, which of them have passed, and the soonest one
+  overall. Deadlines run from each report's as_of, the figure's own date, which
+  is the timestamp the contract's freshness check measures, so a back-dated
+  figure falls due again sooner. interval_seconds, next_due_at and every
+  due_at are null when the threshold is disabled, in which case nothing is ever
+  due.
+operationId: getReporterCadence
+parameters:
+  - $ref: '#/components/parameters/ReporterAddress'
+responses:
+  '200':
+    description: The reporter's reporting deadlines
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ReporterCadence'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    description: No reporter with this address is indexed
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'
+  '501':
+    description: The configured store does not index reporter cadence
     content:
       application/json:
         schema:

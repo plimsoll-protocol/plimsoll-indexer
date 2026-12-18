@@ -159,6 +159,12 @@ type Config struct {
 	// ReporterStaleThreshold is how old a reporter's latest report may be
 	// before ingestion logs a warning. Zero disables the check.
 	ReporterStaleThreshold time.Duration
+	// PosterMaxBatch is how many asset snapshots one supply post may carry
+	// through the coverage ledger's post_supply_many (#275). 0 or 1 posts
+	// each asset in its own transaction, which is the default and the only
+	// behaviour a ledger without that entry point supports. A refused batch
+	// falls back to individual posts, so raising this cannot lose a snapshot.
+	PosterMaxBatch int64
 }
 
 // Field is one environment variable's entry in a Report.
@@ -421,6 +427,7 @@ func Validate() (Config, Report) {
 		{"INCLUSION_FEE", &c.InclusionFee},
 		{"RESOURCE_FEE_MARGIN_PCT", &c.ResourceFeeMarginPct},
 		{"POSTER_LOW_BALANCE_STROOPS", &c.PosterLowBalanceStroops},
+		{"POSTER_MAX_BATCH", &c.PosterMaxBatch},
 	}
 	for _, f := range int64s {
 		value := os.Getenv(f.name)
