@@ -232,6 +232,21 @@ func run(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) err
 	}
 	jobs.startEvery(ctx, "reconcile", cfg.ReconcileInterval, reconcileLog, reconciler.Run)
 
+	// Records which code each contract runs, so stored events carry the
+	// version that emitted them (#283). Reads the chain only for a contract
+	// with no code history or after an upgrade, so most runs make no calls.
+	codeLog := loggers.worker.With("job", "contract_code")
+	contractCode := &worker.ContractCode{
+		Code:        &soroban.CodeReader{RPC: rpc},
+		Store:       db,
+		ContractIDs: []string{cfg.CoverageLedgerID, cfg.ReporterRegistryID},
+		Log:         codeLog,
+	}
+	if err := contractCode.Run(ctx); err != nil {
+		codeLog.Error("initial contract code read failed", "err", err)
+	}
+	jobs.startEvery(ctx, "contract_code", cfg.ReconcileInterval, codeLog, contractCode.Run)
+
 	tomlLog := loggers.worker.With("job", "toml")
 	tomlSync := &worker.TomlSync{
 		Horizon:     hz,
