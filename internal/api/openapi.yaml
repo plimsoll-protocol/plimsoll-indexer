@@ -720,6 +720,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /v1/assets/{sac}/tier-breakdown:
+    get:
+      summary: Get each reporter's contribution to each tier of an asset's reserve evidence
+      description: >
+        For every reporter that has posted a reserve report for the asset, how many
+        reports they posted at each tier, their latest at each, whether it is that
+        tier's latest report, and whether it is the report coverage is computed from
+        at min_tier (the contract's rule: the latest report among tiers at or above
+        min_tier, ties to the stronger tier). All three tiers are listed, strongest
+        first, so an empty tier shows. Reporters are ordered by report count, then
+        address; revoked reporters are included with registered false. diversity is
+        the asset's concentration metric, recomputed with every report.
+      operationId: getTierBreakdown
+      parameters:
+        - $ref: '#/components/parameters/SAC'
+        - $ref: '#/components/parameters/MinTier'
+      responses:
+        '200':
+          description: Per-reporter tier contribution
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TierBreakdown'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '404':
+          $ref: '#/components/responses/AssetNotFound'
   /v1/assets/{sac}/credibility-weights:
     get:
       summary: Get each reporter's share of the stake behind an asset's reports
@@ -1138,6 +1165,73 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /v1/admin/time-locked-actions:
+    get:
+      summary: List time-locked admin actions on the Plimsoll contracts
+      description: >
+        Admin actions that cannot run until a ledger delay has passed. Today these are
+        contract upgrades on the coverage ledger and the reporter registry: the admin
+        proposes a wasm hash with propose_upgrade, and execute_upgrade can install it
+        from executable_at_ledger on. A new proposal replaces the pending one
+        (superseded) and restarts the clock. Pending actions by default, soonest
+        executable first. ready and ledgers_remaining are against latest_ledger, the
+        latest ledger the indexer has scanned, and are null for a resolved action.
+        Read-only and unauthenticated: every field comes from public contract events.
+      operationId: listTimeLockedActions
+      parameters:
+        - name: status
+          in: query
+          description: Which actions to list.
+          schema:
+            type: string
+            enum: [pending, executed, cancelled, superseded, all]
+            default: pending
+        - name: contract
+          in: query
+          description: Only actions on this contract.
+          schema:
+            type: string
+            pattern: '^C[A-Z2-7]{55}$'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Time-locked actions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TimeLockedActions'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+  /v1/contracts/{contract}/versions:
+    get:
+      summary: List the code a Plimsoll contract has run
+      description: >
+        The contract's code history as the indexer has seen it, oldest first: one
+        epoch per upgrade_executed event, and the live code read from the contract
+        instance. An epoch covers every event with an id after starts_after, up to
+        the next epoch. version is the contract's own version() for that code, null
+        when the contract does not export one or the code was replaced before the
+        indexer could read it. Every stored event carries the wasm hash and version
+        of its epoch, or null when it predates every epoch the indexer knows, so a
+        decoder can tell which code wrote an event before relying on its meaning.
+      operationId: getContractVersions
+      parameters:
+        - name: contract
+          in: path
+          required: true
+          description: Contract address
+          schema:
+            type: string
+            pattern: '^C[A-Z2-7]{55}$'
+      responses:
+        '200':
+          description: Code epochs, oldest first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContractVersions'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
   /v1/events:
     get:
       summary: Stream ingested contract events as server-sent events
@@ -2002,6 +2096,224 @@ components:
           type: string
           format: date-time
       required: [type, actor, ledger, timestamp]
+    TierBreakdown:
+      type: object
+      properties:
+        sac:
+          type: string
+        min_tier:
+          type: string
+          enum: [transcribed, issuer_signed, auditor_signed]
+        selected_tier:
+          type: [string, "null"]
+          enum: [transcribed, issuer_signed, auditor_signed, null]
+          description: Tier coverage is computed from at min_tier; null when no tier qualifies.
+        report_count:
+          type: integer
+          example: 12
+        tiers:
+          type: array
+          description: All three tiers, strongest first.
+          items:
+            $ref: '#/components/schemas/TierSummary'
+        reporters:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReporterTiers'
+        diversity:
+          oneOf:
+            - $ref: '#/components/schemas/Diversity'
+            - type: "null"
+      required: [sac, min_tier, selected_tier, report_count, tiers, reporters, diversity]
+    TierSummary:
+      type: object
+      properties:
+        tier:
+          type: string
+          enum: [transcribed, issuer_signed, auditor_signed]
+        report_count:
+          type: integer
+        reporters:
+          type: integer
+          description: Distinct reporters with a report at this tier.
+        selected:
+          type: boolean
+          description: Whether coverage is computed from this tier.
+        latest:
+          oneOf:
+            - $ref: '#/components/schemas/Report'
+            - type: "null"
+      required: [tier, report_count, reporters, selected, latest]
+    ReporterTiers:
+      type: object
+      properties:
+        reporter:
+          type: string
+          example: "GAUD..."
+        name:
+          type: [string, "null"]
+        registered:
+          type: [boolean, "null"]
+          description: false when the registry revoked the reporter, null when no registration is indexed.
+        report_count:
+          type: integer
+        report_share_bps:
+          type: integer
+          description: The reporter's share of the asset's reports, in basis points, floored.
+        selected:
+          type: boolean
+          description: Whether coverage is computed from one of this reporter's reports.
+        tiers:
+          type: array
+          description: Strongest tier first.
+          items:
+            $ref: '#/components/schemas/TierContribution'
+      required: [reporter, name, registered, report_count, report_share_bps, selected, tiers]
+    TierContribution:
+      type: object
+      properties:
+        tier:
+          type: string
+          enum: [transcribed, issuer_signed, auditor_signed]
+        report_count:
+          type: integer
+        latest_amount:
+          type: string
+          example: "1020000000"
+        latest_as_of:
+          type: string
+          format: date-time
+        tier_latest:
+          type: boolean
+          description: Whether this reporter's latest report is the tier's latest.
+        selected:
+          type: boolean
+          description: Whether it is the report coverage is computed from.
+        coverage_bps:
+          type: [integer, "null"]
+          description: The latest report's reserves against the latest supply; null without a supply snapshot.
+      required: [tier, report_count, latest_amount, latest_as_of, tier_latest, selected, coverage_bps]
+    Diversity:
+      type: object
+      description: >
+        How concentrated the asset's reserve evidence is, recomputed in the same
+        transaction as every new report. Shares are of the asset's reports by
+        count; hhi_bps is the Herfindahl-Hirschman index in basis points (10000
+        for a single reporter, 10000/n for n equal reporters).
+      properties:
+        reporters:
+          type: integer
+        tiers:
+          type: integer
+        report_count:
+          type: integer
+        hhi_bps:
+          type: integer
+          example: 5000
+        top_reporter:
+          type: string
+        top_reporter_bps:
+          type: integer
+        last_event_id:
+          type: string
+          description: The newest report the figures include.
+        computed_ledger:
+          type: integer
+        computed_at:
+          type: string
+          format: date-time
+      required: [reporters, tiers, report_count, hhi_bps, top_reporter, top_reporter_bps, last_event_id, computed_ledger, computed_at]
+    TimeLockedActions:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [pending, executed, cancelled, superseded, all]
+        latest_ledger:
+          type: integer
+          description: The latest ledger the indexer has scanned.
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimeLockedAction'
+      required: [status, latest_ledger, actions]
+    TimeLockedAction:
+      type: object
+      properties:
+        contract:
+          type: string
+        contract_name:
+          type: [string, "null"]
+          enum: [coverage_ledger, reporter_registry, null]
+        action:
+          type: string
+          enum: [upgrade]
+        wasm_hash:
+          type: string
+          description: Hex sha256 of the proposed wasm.
+        status:
+          type: string
+          enum: [pending, executed, cancelled, superseded]
+        executable_at_ledger:
+          type: integer
+        ready:
+          type: [boolean, "null"]
+          description: Whether latest_ledger has reached executable_at_ledger; null unless pending.
+        ledgers_remaining:
+          type: [integer, "null"]
+          description: Ledgers until it can run; null unless pending.
+        proposed_ledger:
+          type: integer
+        proposed_at:
+          type: string
+          format: date-time
+        proposed_tx_hash:
+          type: string
+        resolved_ledger:
+          type: [integer, "null"]
+        resolved_at:
+          type: [string, "null"]
+          format: date-time
+        resolved_tx_hash:
+          type: [string, "null"]
+      required: [contract, contract_name, action, wasm_hash, status, executable_at_ledger, ready, ledgers_remaining, proposed_ledger, proposed_at, proposed_tx_hash, resolved_ledger, resolved_at, resolved_tx_hash]
+    ContractVersions:
+      type: object
+      properties:
+        contract:
+          type: string
+        contract_name:
+          type: [string, "null"]
+          enum: [coverage_ledger, reporter_registry, null]
+        current:
+          oneOf:
+            - $ref: '#/components/schemas/CodeEpoch'
+            - type: "null"
+        epochs:
+          type: array
+          items:
+            $ref: '#/components/schemas/CodeEpoch'
+      required: [contract, contract_name, current, epochs]
+    CodeEpoch:
+      type: object
+      properties:
+        starts_after:
+          type: string
+          description: Event id the epoch starts after.
+        wasm_hash:
+          type: string
+        version:
+          type: [integer, "null"]
+        source:
+          type: string
+          enum: [event, chain]
+          description: event for an upgrade_executed event, chain for a read of the live instance.
+        ledger:
+          type: integer
+        observed_at:
+          type: string
+          format: date-time
+      required: [starts_after, wasm_hash, version, source, ledger, observed_at]
     CredibilityWeights:
       type: object
       properties:

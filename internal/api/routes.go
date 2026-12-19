@@ -812,6 +812,37 @@ responses:
 		},
 		{
 			Method:  "GET",
+			Pattern: "/v1/assets/{sac}/tier-breakdown",
+			Handle:  (*Server).tierBreakdown,
+			Doc: `
+summary: Get each reporter's contribution to each tier of an asset's reserve evidence
+description: >
+  For every reporter that has posted a reserve report for the asset, how many
+  reports they posted at each tier, their latest at each, whether it is that
+  tier's latest report, and whether it is the report coverage is computed from
+  at min_tier (the contract's rule: the latest report among tiers at or above
+  min_tier, ties to the stronger tier). All three tiers are listed, strongest
+  first, so an empty tier shows. Reporters are ordered by report count, then
+  address; revoked reporters are included with registered false. diversity is
+  the asset's concentration metric, recomputed with every report.
+operationId: getTierBreakdown
+parameters:
+  - $ref: '#/components/parameters/SAC'
+  - $ref: '#/components/parameters/MinTier'
+responses:
+  '200':
+    description: Per-reporter tier contribution
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/TierBreakdown'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    $ref: '#/components/responses/AssetNotFound'`,
+		},
+		{
+			Method:  "GET",
 			Pattern: "/v1/assets/{sac}/credibility-weights",
 			Handle:  (*Server).credibilityWeights,
 			Doc: `
@@ -1271,6 +1302,81 @@ responses:
       application/json:
         schema:
           $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/admin/time-locked-actions",
+			Handle:  (*Server).timeLockedActions,
+			Doc: `
+summary: List time-locked admin actions on the Plimsoll contracts
+description: >
+  Admin actions that cannot run until a ledger delay has passed. Today these are
+  contract upgrades on the coverage ledger and the reporter registry: the admin
+  proposes a wasm hash with propose_upgrade, and execute_upgrade can install it
+  from executable_at_ledger on. A new proposal replaces the pending one
+  (superseded) and restarts the clock. Pending actions by default, soonest
+  executable first. ready and ledgers_remaining are against latest_ledger, the
+  latest ledger the indexer has scanned, and are null for a resolved action.
+  Read-only and unauthenticated: every field comes from public contract events.
+operationId: listTimeLockedActions
+parameters:
+  - name: status
+    in: query
+    description: Which actions to list.
+    schema:
+      type: string
+      enum: [pending, executed, cancelled, superseded, all]
+      default: pending
+  - name: contract
+    in: query
+    description: Only actions on this contract.
+    schema:
+      type: string
+      pattern: '^C[A-Z2-7]{55}$'
+  - $ref: '#/components/parameters/Limit'
+responses:
+  '200':
+    description: Time-locked actions
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/TimeLockedActions'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/contracts/{contract}/versions",
+			Handle:  (*Server).contractVersions,
+			Doc: `
+summary: List the code a Plimsoll contract has run
+description: >
+  The contract's code history as the indexer has seen it, oldest first: one
+  epoch per upgrade_executed event, and the live code read from the contract
+  instance. An epoch covers every event with an id after starts_after, up to
+  the next epoch. version is the contract's own version() for that code, null
+  when the contract does not export one or the code was replaced before the
+  indexer could read it. Every stored event carries the wasm hash and version
+  of its epoch, or null when it predates every epoch the indexer knows, so a
+  decoder can tell which code wrote an event before relying on its meaning.
+operationId: getContractVersions
+parameters:
+  - name: contract
+    in: path
+    required: true
+    description: Contract address
+    schema:
+      type: string
+      pattern: '^C[A-Z2-7]{55}$'
+responses:
+  '200':
+    description: Code epochs, oldest first
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ContractVersions'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'`,
 		},
 		{
 			Method:  "GET",

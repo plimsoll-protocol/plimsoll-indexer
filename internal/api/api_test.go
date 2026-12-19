@@ -64,6 +64,10 @@ type fake struct {
 	tomlSnapshots map[string]coverage.IssuerTomlSnapshot
 	audit         []store.AuditEvent
 	stakes        map[string][]coverage.ReporterStake
+	tierReports   map[string][]coverage.ReporterTierReports
+	diversity     map[string]*coverage.Diversity
+	timeLocked    []store.TimeLockedAction
+	codeEpochs    map[string][]store.CodeEpoch
 	stats         store.Stats
 	// reporterList replaces the default reporter when set.
 	reporterList []coverage.Reporter
@@ -86,6 +90,28 @@ type fake struct {
 	batchReportCalls   int
 	batchCalls         int
 	statsCalls         int
+}
+
+func (f *fake) AssetTierReports(_ context.Context, sac string) ([]coverage.ReporterTierReports, error) {
+	return f.tierReports[sac], nil
+}
+
+func (f *fake) AssetDiversity(_ context.Context, sac string) (*coverage.Diversity, error) {
+	return f.diversity[sac], nil
+}
+
+func (f *fake) TimeLockedActions(_ context.Context, status, contract string, limit int) ([]store.TimeLockedAction, error) {
+	var out []store.TimeLockedAction
+	for _, a := range f.timeLocked {
+		if (status == "" || a.Status == status) && (contract == "" || a.Contract == contract) && len(out) < limit {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+func (f *fake) ContractCodeEpochs(_ context.Context, contract string) ([]store.CodeEpoch, error) {
+	return f.codeEpochs[contract], nil
 }
 
 func (f *fake) AssetReporterStakes(_ context.Context, s string, minTier uint32) ([]coverage.ReporterStake, error) {

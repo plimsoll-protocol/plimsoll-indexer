@@ -44,10 +44,18 @@ internal/api/           HTTP handlers (Go 1.22 mux patterns)
 | `reporter_metadata_updated` | sym, reporter | name symbol?, website_uri string?, contact_hash bytes? |
 | `reporter_revoked` | sym, reporter | — |
 | `stake_changed` | sym, reporter | old_stake i128, new_stake i128 |
+| `upgrade_proposed` | sym, wasm_hash bytes | executable_at_ledger u32 |
+| `upgrade_executed` | sym, wasm_hash bytes | — |
+| `upgrade_cancelled` | sym, wasm_hash bytes | — |
 
 Any of them may also carry `protocol_version`, a semver string, in its data map
 (plimsoll-contracts#287). It is stored per event record and is `NULL` when the
 event does not send a valid one; it never fails decoding.
+
+Every stored raw event also records the contract code that emitted it
+(`contract_wasm_hash`, `contract_version`): upgrade events open a code epoch,
+and the `contract_code` job reads the live instance once per epoch. It is
+`NULL` for events older than every epoch the indexer knows, never guessed.
 
 ## Rules that matter
 

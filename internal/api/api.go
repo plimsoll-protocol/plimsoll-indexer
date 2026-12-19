@@ -61,6 +61,14 @@ type Reader interface {
 	ReportHistoryCount(ctx context.Context, sac string) (int64, error)
 	// AssetReporterStakes backs the per-asset credibility weights.
 	AssetReporterStakes(ctx context.Context, sac string, minTier uint32) ([]coverage.ReporterStake, error)
+	// AssetTierReports and AssetDiversity back the per-asset tier breakdown
+	// (#282, #284).
+	AssetTierReports(ctx context.Context, sac string) ([]coverage.ReporterTierReports, error)
+	AssetDiversity(ctx context.Context, sac string) (*coverage.Diversity, error)
+	// TimeLockedActions backs /v1/admin/time-locked-actions (#285).
+	TimeLockedActions(ctx context.Context, status, contract string, limit int) ([]store.TimeLockedAction, error)
+	// ContractCodeEpochs backs /v1/contracts/{contract}/versions (#283).
+	ContractCodeEpochs(ctx context.Context, contract string) ([]store.CodeEpoch, error)
 	Disputes(ctx context.Context, sac, status string, limit, offset int) ([]coverage.Dispute, error)
 	Reporters(ctx context.Context, includeDeleted bool) ([]coverage.Reporter, error)
 	Breakdown(ctx context.Context, hash string) ([]byte, error)
