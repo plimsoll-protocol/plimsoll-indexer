@@ -270,7 +270,8 @@ The payload carries `event` (`coverage_dropped`), `webhook_id`, `sac`,
 `supply_posted_at`, `report_as_of` and `sent_at`; amounts are decimal strings
 and timestamps are UTC. Deliveries are logged in `coverage_webhook_deliveries` and
 retried with exponential backoff (30s, 1m, 2m, 4m) until they succeed or five
-attempts have been made.
+attempts have been made. Each webhook receives its alerts in the order they were
+raised: later ones wait while an earlier one is being retried.
 ### Live events
 
 `GET /v1/events` streams ingested events as server-sent events, so a dashboard
