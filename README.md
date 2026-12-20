@@ -419,7 +419,8 @@ still posted; set it to `false` to silence the warning.
 `STELLAR_RPC_URL` is required there. `standalone` points at a local
 [stellar/quickstart](https://github.com/stellar/quickstart) on `localhost:8000`.
 
-Running it in production? See the [operations runbook](docs/runbook.md).
+Running it in production? See the [operations runbook](docs/runbook.md), and the
+[performance tuning guide](docs/performance.md) for high-throughput deployments.
 
 ## Docker
 
