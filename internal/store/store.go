@@ -22,6 +22,36 @@ import (
 	"github.com/plimsoll-protocol/plimsoll-indexer/internal/soroban"
 )
 
+
+// SearchAssets returns up to 20 assets whose code, issuer, SEP-1 currency name
+// or organisation name contains q, ignoring case.
+func (s *Store) SearchAssets(ctx context.Context, q string) ([]coverage.Asset, error) {
+	pattern := "%" + q + "%"
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+assetCols+`
+		FROM assets
+		WHERE code ILIKE $1
+		   OR issuer ILIKE $1
+		   OR (toml IS NOT NULL AND (
+		        toml->'currency'->>'name' ILIKE $1
+		        OR toml->>'org_name' ILIKE $1
+		   ))
+		ORDER BY code, issuer
+		LIMIT 20`, pattern)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []coverage.Asset
+	for rows.Next() {
+		a, err := scanAsset(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
 var ErrNotFound = errors.New("not found")
 
 var ErrForbidden = errors.New("forbidden")
@@ -168,6 +198,72 @@ func measureQuery(op string) func() {
 }
 
 func (s *Store) Close() { s.pool.Close() }
+
+// StartMaintenance runs periodic vacuum and analyze in background goroutines
+// when their intervals are positive. Callers should cancel ctx on shutdown.
+func (s *Store) StartMaintenance(ctx context.Context, vacuumInterval, analyzeInterval time.Duration) {
+	if vacuumInterval > 0 {
+		go s.runVacuum(ctx, vacuumInterval)
+	}
+	if analyzeInterval > 0 {
+		go s.runAnalyze(ctx, analyzeInterval)
+	}
+}
+
+func (s *Store) runVacuum(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			ctxTimeout, cancel := context.WithTimeout(ctx, 30*time.Minute)
+			_ = s.Vacuum(ctxTimeout)
+			cancel()
+		}
+	}
+}
+
+func (s *Store) runAnalyze(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			ctxTimeout, cancel := context.WithTimeout(ctx, 10*time.Minute)
+			_ = s.Analyze(ctxTimeout)
+			cancel()
+		}
+	}
+}
+
+
+
+// Vacuum runs a database vacuum on given tables or all tables.
+func (s *Store) Vacuum(ctx context.Context, tables ...string) error {
+	defer measureQuery("vacuum")()
+	query := "VACUUM"
+	if len(tables) > 0 {
+		query += " " + strings.Join(tables, ", ")
+	}
+	_, err := s.pool.Exec(ctx, query)
+	return err
+}
+
+// VacuumAll runs a full database VACUUM without table restrictions.
+func (s *Store) VacuumAll(ctx context.Context) error {
+	return s.Vacuum(ctx)
+}
+
+// Analyze runs ANALYZEORE on the database to update planner statistics.
+func (s *Store) Analyze(ctx context.Context) error {
+	defer measureQuery("analyze")()
+	_, err := s.pool.Exec(ctx, "ANALYZE")
+	return err
+}
 
 func (s *Store) Ping(ctx context.Context) error {
 	defer measureQuery("ping")()
@@ -402,25 +498,6 @@ func (s *Store) rawEventsAfter(ctx context.Context, after string, limit int) ([]
 		out = append(out, r)
 	}
 	return out, rows.Err()
-}
-
-// SuspendReporter records an indexer-local suspension until until. It does not
-// change the reporter's on-chain registration or the contract's coverage.
-func (s *Store) SuspendReporter(ctx context.Context, address string, until time.Time) error {
-	tag, err := s.pool.Exec(ctx, `
-		INSERT INTO reporter_suspensions (address, suspended_until)
-		SELECT address, $2 FROM reporters
-		WHERE address = $1 AND active = true
-		ON CONFLICT (address) DO UPDATE
-		SET suspended_until = EXCLUDED.suspended_until, updated_at = now()`,
-		address, until.UTC())
-	if err != nil {
-		return fmt.Errorf("suspend reporter: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 func (s *Store) applyDecoded(ctx context.Context, events []any) error {
@@ -740,35 +817,7 @@ func (s *Store) ListAssets(ctx context.Context) ([]coverage.Asset, error) {
 	return out, rows.Err()
 }
 
-// SearchAssets returns up to 20 assets whose code, issuer, SEP-1 currency name
-// or organisation name contains q, ignoring case.
-func (s *Store) SearchAssets(ctx context.Context, q string) ([]coverage.Asset, error) {
-	pattern := "%" + q + "%"
-	rows, err := s.pool.Query(ctx, `
-		SELECT `+assetCols+`
-		FROM assets
-		WHERE code ILIKE $1
-		   OR issuer ILIKE $1
-		   OR (toml IS NOT NULL AND (
-		        toml->'currency'->>'name' ILIKE $1
-		        OR toml->>'org_name' ILIKE $1
-		   ))
-		ORDER BY code, issuer
-		LIMIT 20`, pattern)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []coverage.Asset
-	for rows.Next() {
-		a, err := scanAsset(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
-}
+
 
 // ListAssetsPage returns rows ordered by (code, issuer). The API requests
 // one extra row to determine whether another page exists.
@@ -1441,11 +1490,8 @@ func (s *Store) Reporters(ctx context.Context, includeDeleted bool) ([]coverage.
 	rows, err := s.pool.Query(ctx, `
 		SELECT r.address, r.role, r.name, COALESCE(r.display_name, r.name), r.website_uri, r.contact_hash,
 		       r.active, r.updated_at, r.deleted_at, r.reputation_score, r.expires_at,
-		       rs.suspended_until,
 		       COALESCE(agg.tier, 0), COALESCE(agg.asset_count, 0), COALESCE(agg.report_count, 0)
 		FROM reporters r
-		LEFT JOIN reporter_suspensions rs
-		  ON rs.address = r.address AND rs.suspended_until > now()
 		LEFT JOIN (
 		    SELECT reporter, MAX(tier) AS tier,
 		           COUNT(DISTINCT sac) AS asset_count,
@@ -1466,7 +1512,6 @@ func (s *Store) Reporters(ctx context.Context, includeDeleted bool) ([]coverage.
 		var assetCount, reportCount int64
 		if err := rows.Scan(&r.Address, &role, &r.Name, &r.DisplayName, &r.WebsiteURI, &r.ContactHash,
 			&r.Active, &r.UpdatedAt, &r.DeletedAt, &r.ReputationScore, &r.ExpiresAt,
-			&r.SuspendedUntil,
 			&tier, &assetCount, &reportCount); err != nil {
 			return nil, fmt.Errorf("scan reporter: %w", err)
 		}
