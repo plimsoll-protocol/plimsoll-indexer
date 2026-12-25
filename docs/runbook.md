@@ -212,13 +212,15 @@ Other checks:
   `go run ./cmd/plimsoll-indexer verify --sac <SAC> --indexer http://localhost:8080`;
   it exits `0` on match and `1` on mismatch.
 
-`GET /metrics` serves Prometheus gauges in the text exposition format. Today
-that is the RPC drift pair: `plimsoll_rpc_last_seen_ledger{endpoint="…"}`, the
-latest ledger each configured endpoint reported, and
-`plimsoll_rpc_ledger_drift_ledgers`, the spread between the endpoints that
-answered. Alert when the drift stays above `MAX_RPC_DRIFT_LEDGERS`: a lagging
-endpoint serves stale events. Monitoring is otherwise `/healthz`, the API and
-the logs.
+`GET /metrics` serves Prometheus gauges in the text exposition format. They
+include `plimsoll_ingested_ledger`, `plimsoll_ingest_lag_ledgers`, the supply
+post counters, and the RPC drift pair:
+`plimsoll_rpc_last_seen_ledger{endpoint="…"}`, the latest ledger each configured
+endpoint reported, and `plimsoll_rpc_ledger_drift_ledgers`, the spread between
+the endpoints that answered. Alert when the drift stays above
+`MAX_RPC_DRIFT_LEDGERS`: a lagging endpoint serves stale events. Monitoring is
+otherwise `/healthz`, the API and the logs. For a stale-ingest alert, follow
+[diagnosing a stale ingest](runbook-stale-ingest.md) step by step.
 
 `plimsoll_backup_last_success_timestamp_seconds` is there too when backups are
 on: alert when `time() - plimsoll_backup_last_success_timestamp_seconds` exceeds
@@ -307,6 +309,8 @@ each; every rebuild is recorded in `materialized_view_refreshes`. A second
 request for the same view while one runs answers `409`.
 
 **Ingestion stalled** (`last_event_age_seconds` high):
+[diagnosing a stale ingest](runbook-stale-ingest.md) covers this in full; in
+short:
 
 1. Check `job failed` entries with `job=ingest`.
 2. Check the RPC is reachable and `STELLAR_RPC_URL`, `COVERAGE_LEDGER_ID` and
