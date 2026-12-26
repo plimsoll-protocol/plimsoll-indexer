@@ -567,14 +567,14 @@ responses:
 			Pattern: "/v1/assets/search",
 			Handle:  (*Server).searchAssets,
 			Doc: `
-summary: Search listed assets by code or issuer
-description: Case-insensitive substring match, at most 20 assets.
+summary: Search listed assets by code, issuer, or name
+description: Case-insensitive substring match across code, issuer, or name, at most 20 assets.
 operationId: searchAssets
 parameters:
   - name: q
     in: query
     required: true
-    description: Part of an asset code or issuer address
+    description: Part of an asset code, issuer address, or asset name
     schema:
       type: string
       minLength: 1
