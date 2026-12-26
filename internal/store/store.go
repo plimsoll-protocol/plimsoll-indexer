@@ -351,23 +351,15 @@ func (s *Store) runAnalyze(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// Vacuum runs a database vacuum on given tables or all tables.
-func (s *Store) Vacuum(ctx context.Context, tables ...string) error {
+// VacuumAll runs a full database VACUUM without table restrictions. Vacuuming
+// named tables goes through Vacuum, which only accepts the retention tables.
+func (s *Store) VacuumAll(ctx context.Context) error {
 	defer measureQuery("vacuum")()
-	query := "VACUUM"
-	if len(tables) > 0 {
-		query += " " + strings.Join(tables, ", ")
-	}
-	_, err := s.pool.Exec(ctx, query)
+	_, err := s.pool.Exec(ctx, "VACUUM")
 	return err
 }
 
-// VacuumAll runs a full database VACUUM without table restrictions.
-func (s *Store) VacuumAll(ctx context.Context) error {
-	return s.Vacuum(ctx)
-}
-
-// Analyze runs ANALYZEORE on the database to update planner statistics.
+// Analyze runs ANALYZE on the database to update planner statistics.
 func (s *Store) Analyze(ctx context.Context) error {
 	defer measureQuery("analyze")()
 	_, err := s.pool.Exec(ctx, "ANALYZE")

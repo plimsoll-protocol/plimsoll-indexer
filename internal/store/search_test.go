@@ -23,12 +23,12 @@ func TestFullTextSearch(t *testing.T) {
 		t.Fatalf("insert reporter: %v", err)
 	}
 
-	assets, err := s.SearchAssets(ctx, "USDC", 10)
+	assets, err := s.SearchAssetsFullText(ctx, "USDC", 10)
 	if err != nil {
-		t.Fatalf("SearchAssets: %v", err)
+		t.Fatalf("SearchAssetsFullText: %v", err)
 	}
 	if len(assets) == 0 || assets[0].Code != "USDC" {
-		t.Errorf("SearchAssets returned %v, want USDC asset", assets)
+		t.Errorf("SearchAssetsFullText returned %v, want USDC asset", assets)
 	}
 
 	reporters, err := s.SearchReporters(ctx, "ACME", 10)

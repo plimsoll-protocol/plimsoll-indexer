@@ -157,13 +157,17 @@ type Config struct {
 	// what event ingestion missed. Each pass is a handful of simulations per
 	// asset, so it can be infrequent.
 	ReconcileInterval time.Duration
-	RepostAfter       time.Duration
-	TomlInterval      time.Duration
-	CORSOrigins       []string
-	LogLevel          string
-	LogLevelAPI       string
-	LogLevelWorker    string
-	LogLevelIngest    string
+	// VacuumInterval and AnalyzeInterval are how often the worker runs a
+	// database VACUUM and ANALYZE. Zero turns each pass off.
+	VacuumInterval  time.Duration
+	AnalyzeInterval time.Duration
+	RepostAfter     time.Duration
+	TomlInterval    time.Duration
+	CORSOrigins     []string
+	LogLevel        string
+	LogLevelAPI     string
+	LogLevelWorker  string
+	LogLevelIngest  string
 	// Environment is "production" or "development". Production turns off
 	// GraphQL introspection, which otherwise exposes the whole schema.
 	Environment string
@@ -1001,6 +1005,8 @@ func (c *Config) loadDurations(rep *Report) {
 		{name: "INGEST_INTERVAL", def: "10s", dst: &c.IngestInterval, external: true},
 		{name: "POST_INTERVAL", def: "15m", dst: &c.PostInterval, external: true},
 		{name: "RECONCILE_INTERVAL", def: "15m", dst: &c.ReconcileInterval, external: true, zeroDisables: true},
+		{name: "VACUUM_INTERVAL", def: "0s", dst: &c.VacuumInterval, external: true, zeroDisables: true},
+		{name: "ANALYZE_INTERVAL", def: "0s", dst: &c.AnalyzeInterval, external: true, zeroDisables: true},
 		{name: "REPOST_AFTER", def: "6h", dst: &c.RepostAfter},
 		{name: "TOML_INTERVAL", def: "6h", dst: &c.TomlInterval, external: true},
 		{name: "WEBHOOK_INTERVAL", def: "1m", dst: &c.WebhookInterval},

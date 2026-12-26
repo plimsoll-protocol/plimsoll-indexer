@@ -6,7 +6,7 @@ import (
 )
 
 func TestVacuumAndAnalyze(t *testing.T) {
-	db, _, _ := openStore(t)
+	db, _ := openStore(t)
 	ctx := context.Background()
 
 	if err := db.VacuumAll(ctx); err != nil {

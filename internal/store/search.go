@@ -15,7 +15,10 @@ type ReporterSearchRecord struct {
 	Name     string
 }
 
-func (s *Store) SearchAssets(ctx context.Context, query string, limit int) ([]AssetSearchRecord, error) {
+// SearchAssetsFullText ranks assets against the full-text index built by
+// migration 0002. SearchAssets is the substring match the REST and gRPC
+// endpoints use.
+func (s *Store) SearchAssetsFullText(ctx context.Context, query string, limit int) ([]AssetSearchRecord, error) {
 	if limit <= 0 {
 		limit = 50
 	}

@@ -2,11 +2,11 @@ package api
 
 import (
 	"encoding/json"
-	"gopkg.in/yaml.v3"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // TestGeneratedOpenAPIIsUpToDate is the golden-file check: openapi.yaml is
@@ -62,34 +62,23 @@ func TestGeneratedOpenAPIHasEveryRoute(t *testing.T) {
 	}
 }
 
-type Handler struct{}
+// TestServedRoutesAnswer checks that the route table the spec is generated
+// from is the one Handler mounts: a route in routes() answers through the
+// real server rather than 404ing.
+func TestServedRoutesAnswer(t *testing.T) {
+	srv := serveReader(t, &fake{}, NetworkInfo{})
 
-func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
-	for _, r := range routes() {
-		mux.HandleFunc(r.Method+" "+r.Pattern, r.Handle)
-	}
-}
-
-func TestAPIResponseSchemaValidationEveryEndpoint(t *testing.T) {
-	h := &Handler{}
-	mux := http.NewServeMux()
-	h.RegisterRoutes(mux)
-
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-
-	resp, err := http.Get(srv.URL + "/v1/health")
+	resp, err := http.Get(srv.URL + "/v1/health/db")
 	if err != nil {
-		t.Fatalf("GET health: %v", err)
+		t.Fatalf("GET /v1/health/db: %v", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		t.Errorf("health check status = %d, want 200", resp.StatusCode)
+		t.Errorf("GET /v1/health/db status = %d, want %d", resp.StatusCode, http.StatusOK)
 	}
-
 	var body map[string]any
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		// Some endpoints might return empty or array or non-json depending on state, but we ensure decoding/validating works.
+		t.Fatalf("decode body: %v", err)
 	}
 }
