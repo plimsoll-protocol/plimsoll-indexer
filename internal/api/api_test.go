@@ -55,26 +55,30 @@ func contractAddress(t *testing.T, tag byte) string {
 func unlistedSAC(t *testing.T) string { return contractAddress(t, 0x01) }
 
 type fake struct {
-	assets        []coverage.Asset
-	supply        map[string]*coverage.Supply
-	reports       map[string]map[uint32]coverage.Report
-	supplySeries  map[string][]coverage.Supply
-	reportSeries  map[string][]coverage.Report
-	bodies        map[string][]byte
-	progress      map[string]store.Progress
-	attestation   map[string]store.Attestation
-	disputes      map[string][]coverage.Dispute
-	allDisputes   []coverage.Dispute
-	disputeQuery  store.DisputeFilter
-	vaults        map[string]coverage.Vault
-	tomlSnapshots map[string]coverage.IssuerTomlSnapshot
-	audit         []store.AuditEvent
-	stakes        map[string][]coverage.ReporterStake
-	tierReports   map[string][]coverage.ReporterTierReports
-	diversity     map[string]*coverage.Diversity
-	timeLocked    []store.TimeLockedAction
-	codeEpochs    map[string][]store.CodeEpoch
-	stats         store.Stats
+	assets             []coverage.Asset
+	supply             map[string]*coverage.Supply
+	reports            map[string]map[uint32]coverage.Report
+	supplySeries       map[string][]coverage.Supply
+	reportSeries       map[string][]coverage.Report
+	bodies             map[string][]byte
+	progress           map[string]store.Progress
+	attestation        map[string]store.Attestation
+	disputes           map[string][]coverage.Dispute
+	allDisputes        []coverage.Dispute
+	disputeQuery       store.DisputeFilter
+	vaults             map[string]coverage.Vault
+	tomlSnapshots      map[string]coverage.IssuerTomlSnapshot
+	audit              []store.AuditEvent
+	auditTrail         []store.AuditEntry
+	stakes             map[string][]coverage.ReporterStake
+	tierReports        map[string][]coverage.ReporterTierReports
+	diversity          map[string]*coverage.Diversity
+	timeLocked         []store.TimeLockedAction
+	codeEpochs         map[string][]store.CodeEpoch
+	reporterReports    map[string][]store.ReporterReportRow
+	reporterReportsErr error
+	tierHistory        map[string][]coverage.Report
+	stats              store.Stats
 	// reporterList replaces the default reporter when set.
 	reporterList []coverage.Reporter
 	// stored is what EventsSince replays, as if it had been ingested.
@@ -104,6 +108,10 @@ func (f *fake) AssetTierReports(_ context.Context, sac string) ([]coverage.Repor
 
 func (f *fake) AssetDiversity(_ context.Context, sac string) (*coverage.Diversity, error) {
 	return f.diversity[sac], nil
+}
+
+func (f *fake) DBHealth(context.Context) (store.DBHealth, error) {
+	return store.DBHealth{Latency: 1500 * time.Microsecond, OpenConnections: 4, IdleConnections: 3}, nil
 }
 
 func (f *fake) TimeLockedActions(_ context.Context, status, contract string, limit int) ([]store.TimeLockedAction, error) {
@@ -294,6 +302,10 @@ func (f *fake) LatestReportsBySAC(_ context.Context, sacs []string) (map[string]
 
 func (f *fake) SupplyHistoryCount(context.Context, string) (int64, error) { return 12, nil }
 
+func (f *fake) TierHistoryReports(_ context.Context, sac string) ([]coverage.Report, error) {
+	return f.tierHistory[sac], nil
+}
+
 func (f *fake) LatestReports(_ context.Context, sac string) (map[uint32]coverage.Report, error) {
 	return f.reports[sac], nil
 }
@@ -481,6 +493,32 @@ func (f *fake) AuditHistory(_ context.Context, sac string, after *store.AuditCur
 	return out, nil
 }
 
+func (f *fake) ListAuditTrail(_ context.Context, filter store.AuditFilter) ([]store.AuditEntry, error) {
+	var out []store.AuditEntry
+	for _, e := range f.auditTrail {
+		if filter.Actor != "" && e.Actor != filter.Actor {
+			continue
+		}
+		if filter.Action != "" && e.Action != filter.Action {
+			continue
+		}
+		if filter.EntityType != "" && e.EntityType != filter.EntityType {
+			continue
+		}
+		if filter.EntityID != "" && e.EntityID != filter.EntityID {
+			continue
+		}
+		if filter.AfterID > 0 && e.ID >= filter.AfterID {
+			continue
+		}
+		out = append(out, e)
+		if filter.Limit > 0 && len(out) == filter.Limit {
+			break
+		}
+	}
+	return out, nil
+}
+
 func (f *fake) GetVault(_ context.Context, s string) (coverage.Vault, error) {
 	if v, ok := f.vaults[s]; ok {
 		return v, nil
@@ -493,6 +531,10 @@ func (f *fake) LatestIssuerToml(_ context.Context, issuer string) (coverage.Issu
 		return snap, nil
 	}
 	return coverage.IssuerTomlSnapshot{}, store.ErrNotFound
+}
+
+func (f *fake) ReporterReports(_ context.Context, address string) ([]store.ReporterReportRow, error) {
+	return f.reporterReports[address], f.reporterReportsErr
 }
 
 type webhookManagerFake struct {
@@ -1583,7 +1625,7 @@ func TestCORSExposesTotalCount(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("status %d", status)
 	}
-	if got := header.Get("Access-Control-Expose-Headers"); got != "X-Total-Count" {
+	if got := header.Get("Access-Control-Expose-Headers"); !strings.Contains(got, "X-Total-Count") {
 		t.Fatalf("Access-Control-Expose-Headers = %q, want X-Total-Count", got)
 	}
 }
@@ -1793,8 +1835,8 @@ func TestOpenAPISpec(t *testing.T) {
 		!strings.Contains(string(body), "CoverageNow:") {
 		t.Error("expected the spec to document the current coverage endpoint and its schema")
 	}
-	if strings.Count(string(body), "X-Total-Count:") != 2 {
-		t.Error("expected the spec to document X-Total-Count on both history endpoints")
+	if strings.Count(string(body), "X-Total-Count:") != 10 {
+		t.Error("expected the spec to document X-Total-Count on all five paged list endpoints (supply history, report history, banned reporters, frozen assets and tagged assets) in each API version")
 	}
 }
 
@@ -2082,6 +2124,47 @@ func TestDocsUI(t *testing.T) {
 		if !strings.Contains(string(body), "swagger-ui") || !strings.Contains(string(body), "/openapi.yaml") {
 			t.Fatalf("%s expected Swagger UI referencing /openapi.yaml, got: %s", path, string(body))
 		}
+	}
+}
+
+func TestOpenAPIJSONEndpointAndDocsHeaders(t *testing.T) {
+	srv := server()
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/openapi.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/openapi.json status = %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Fatalf("/openapi.json Content-Type = %q, want application/json", ct)
+	}
+	if got := resp.Header.Get("Cache-Control"); got != "no-cache" {
+		t.Fatalf("/openapi.json Cache-Control = %q, want no-cache", got)
+	}
+	var doc struct {
+		Paths map[string]any `json:"paths"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		t.Fatalf("/openapi.json is not valid JSON: %v", err)
+	}
+	if _, ok := doc.Paths["/v1/assets"]; !ok {
+		t.Fatalf("/openapi.json has no /v1/assets path: %v", doc.Paths["/v1/assets"])
+	}
+
+	docs, err := http.Get(srv.URL + "/docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs.Body.Close()
+	if got := docs.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("/docs X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if got := docs.Header.Get("Cache-Control"); got != "no-cache" {
+		t.Fatalf("/docs Cache-Control = %q, want no-cache", got)
 	}
 }
 
@@ -2563,6 +2646,42 @@ func serverWithCORS(origins ...string) *httptest.Server {
 	return httptest.NewServer(s.Handler())
 }
 
+func TestReporterDiversity(t *testing.T) {
+	f := newFake()
+	f.diversity = map[string]*coverage.Diversity{
+		sac: {
+			Reporters: 2, Tiers: 2, Reports: 3, HHIBps: 5555,
+			TopReporter: "GA", TopReporterBps: 6666,
+			LastEventID: "0001", ComputedLedger: 42, ComputedAt: now,
+		},
+	}
+	srv := serverFor(f)
+	defer srv.Close()
+
+	body := get(t, srv, "/v1/assets/"+sac+"/reporters/diversity", 200)
+	if body["sac"] != sac || body["reporters"].(float64) != 2 || body["tiers"].(float64) != 2 ||
+		body["report_count"].(float64) != 3 || body["hhi_bps"].(float64) != 5555 ||
+		body["top_reporter"] != "GA" || body["top_reporter_bps"].(float64) != 6666 {
+		t.Fatalf("diversity = %+v", body)
+	}
+	if body["computed_at"] != now.UTC().Format(time.RFC3339) {
+		t.Errorf("computed_at = %v, want UTC timestamp", body["computed_at"])
+	}
+
+	// A listed asset with no reports has an empty reporter set.
+	empty := newFake()
+	srvEmpty := serverFor(empty)
+	defer srvEmpty.Close()
+	zero := get(t, srvEmpty, "/v1/assets/"+sac+"/reporters/diversity", 200)
+	if zero["reporters"].(float64) != 0 || zero["report_count"].(float64) != 0 ||
+		zero["hhi_bps"].(float64) != 0 || zero["top_reporter"] != "" {
+		t.Fatalf("empty diversity = %+v, want zero metrics", zero)
+	}
+
+	get(t, srv, "/v1/assets/not-a-sac/reporters/diversity", 400)
+	get(t, srv, "/v1/assets/"+unlistedSAC(t)+"/reporters/diversity", 404)
+}
+
 // corsRequest performs a request and returns its status and headers. The body
 // is drained and closed here, so callers get no handle to leak.
 func corsRequest(t *testing.T, srv *httptest.Server, method, path, origin string) (int, http.Header) {
@@ -2581,4 +2700,50 @@ func corsRequest(t *testing.T, srv *httptest.Server, method, path, origin string
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	return resp.StatusCode, resp.Header
+}
+
+func TestTierHistoryEndpoint(t *testing.T) {
+	t0 := time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC)
+	f := &fake{
+		assets: []coverage.Asset{{SAC: sac, Code: "PUSD", Issuer: "GISS"}},
+		tierHistory: map[string][]coverage.Report{
+			sac: {
+				{Tier: coverage.TierTranscribed, AsOf: t0, PostedAt: t0.Add(time.Hour), Reporter: "GT", DocURI: "https://t", Source: "event"},
+				{Tier: coverage.TierAuditorSigned, AsOf: t0.Add(time.Hour), PostedAt: t0.Add(2 * time.Hour), Reporter: "GA", DocURI: "https://a", Source: "event"},
+			},
+		},
+	}
+	s := &Server{Store: f, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	h := s.Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/assets/"+sac+"/tier-history", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var got tierHistoryJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.SAC != sac || got.MinTier != "transcribed" || len(got.Changes) != 2 {
+		t.Fatalf("response = %+v", got)
+	}
+	if got.Changes[0].Tier != "transcribed" || got.Changes[0].PreviousTier != nil {
+		t.Errorf("first change = %+v", got.Changes[0])
+	}
+	if got.Changes[1].Tier != "auditor_signed" || got.Changes[1].PreviousTier == nil || *got.Changes[1].PreviousTier != "transcribed" {
+		t.Errorf("second change = %+v", got.Changes[1])
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/assets/"+sac+"/tier-history?min_tier=3", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("min_tier=3 status = %d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Changes) != 1 || got.Changes[0].Tier != "auditor_signed" {
+		t.Fatalf("min_tier=3 changes = %+v", got.Changes)
+	}
 }

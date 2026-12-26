@@ -7,10 +7,11 @@ surge pricing. For everything else about running the indexer, see the
 
 ## What you need to know first
 
-**SIGTERM does not finish a post.** It cancels the poster's work at once. If a
-transaction was already sent, it can still land, for up to two minutes, with
-nobody waiting for the result. Nothing is logged about it. So drain *before*
-you send the signal: wait until no post is in flight.
+**SIGTERM lets an in-flight post finish, up to `SHUTDOWN_TIMEOUT`.** No new job
+tick starts once the signal arrives, and the poster keeps its context while the
+transaction is polled. If `SHUTDOWN_TIMEOUT` is shorter than that poll window,
+the post is cancelled at the deadline. Draining before the signal is still the
+safest way to stop during a busy tick.
 
 **An interrupted post is safe, only wasteful.** The breakdown is saved before
 the transaction is sent, and the next start reads the ledger's current snapshot

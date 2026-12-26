@@ -141,7 +141,7 @@ func runRangeReplay(from, to uint64, dryRun bool, databaseURL string, stdout, st
 		if url == "" {
 			url = cfg.DatabaseURL
 		}
-		db, err = store.Open(ctx, url)
+		db, err = store.OpenWithConfig(ctx, url, cfg.DatabasePassword, storeTimeouts(cfg))
 		if err != nil {
 			fmt.Fprintf(stderr, "replay: open database: %v\n", err)
 			return 1
@@ -153,6 +153,7 @@ func runRangeReplay(from, to uint64, dryRun bool, databaseURL string, stdout, st
 		RPC:         rpc,
 		ContractIDs: []string{cfg.CoverageLedgerID, cfg.ReporterRegistryID},
 		Events:      cfg.EventFilter,
+		BatchSize:   cfg.IngestBatchSize,
 		Log:         log,
 	}
 	if db != nil {
@@ -162,6 +163,12 @@ func runRangeReplay(from, to uint64, dryRun bool, databaseURL string, stdout, st
 	if err != nil {
 		fmt.Fprintf(stderr, "replay: %v\n", err)
 		return 1
+	}
+	if dryRun {
+		fmt.Fprintf(stdout,
+			"[dry-run] replayed ledgers %d-%d: %d assets, %d supplies, %d reports, %d reporter registrations, %d revocations, %d stake changes\n",
+			from, to, summary.Assets, summary.Supplies, summary.Reports, summary.Reporters, summary.Revoked, summary.Stakes)
+		return 0
 	}
 	fmt.Fprintf(stdout,
 		"replayed ledgers %d-%d: %d assets, %d supplies, %d reports, %d reporter registrations, %d revocations, %d stake changes\n",

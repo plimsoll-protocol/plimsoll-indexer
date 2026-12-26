@@ -45,7 +45,7 @@ func (s *Server) stakeLock(w http.ResponseWriter, r *http.Request) {
 	}
 	ledger, err := s.coverageLedgerScanned(r.Context())
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	locks, err := reader.StakeLocks(r.Context(), address, ledger)
@@ -54,7 +54,7 @@ func (s *Server) stakeLock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	out := stakeLockJSON{Address: address, AsOfLedger: ledger, Disputes: []store.StakeLock{}}

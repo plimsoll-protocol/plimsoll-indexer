@@ -113,6 +113,20 @@ type Poster struct {
 	// BreakdownGrace is how long an unconfirmed breakdown is kept before Run
 	// deletes it. Zero means DefaultBreakdownGrace.
 	BreakdownGrace time.Duration
+
+	// MaxPostsPerBatch is how many asset snapshots one transaction may carry
+	// through the coverage ledger's `post_supply_many` (#275). 0 or 1 posts
+	// each asset in its own transaction, which is the behaviour before this
+	// field and the only one a ledger without that entry point supports.
+	//
+	// A Soroban transaction carries exactly one InvokeHostFunction operation,
+	// so grouping posts is not something the client can do on its own: the
+	// saving comes entirely from the contract taking several snapshots in one
+	// call. If a batch is refused for any reason — including a ledger that
+	// does not have the entry point at all — Run posts that batch's assets
+	// individually instead, so enabling this can delay a tick but never costs
+	// a snapshot.
+	MaxPostsPerBatch int
 	// sleep overrides waiting for the RPC to catch up; nil means time.Sleep.
 	sleep func(time.Duration)
 }
@@ -242,15 +256,67 @@ func (p *Poster) Run(ctx context.Context) (spanErr error) {
 		return fmt.Errorf("list assets: %w", err)
 	}
 	var errs []error
+
+	// Decide every asset's post before signing any of them, so the ones that
+	// need posting can share a transaction (#275). Planning an asset reads
+	// Horizon and the chain and may save a breakdown, but signs nothing.
+	planned := make([]*plannedPost, 0, len(assets))
 	for _, a := range assets {
-		if err := p.postOne(ctx, a.SAC, a.Code, a.Issuer); err != nil {
+		post, err := p.plan(ctx, a.SAC, a.Code, a.Issuer)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s:%s: %w", a.Code, a.Issuer, err))
+			continue
+		}
+		if post != nil {
+			planned = append(planned, post)
 		}
 	}
+	errs = append(errs, p.submit(ctx, planned)...)
+
 	if err := p.pruneBreakdowns(ctx); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// submit signs the planned posts, grouped into `post_supply_many` calls when
+// batching is on and there is more than one to send (#275).
+//
+// A batch that is refused falls back to posting its assets one at a time. That
+// is what makes batching safe to switch on against a coverage ledger that may
+// not have the entry point: the first tick wastes one simulation and then
+// posts exactly as it always did.
+func (p *Poster) submit(ctx context.Context, planned []*plannedPost) []error {
+	size := p.MaxPostsPerBatch
+	if size <= 1 || len(planned) < 2 {
+		return p.postEach(ctx, planned)
+	}
+	var errs []error
+	for start := 0; start < len(planned); start += size {
+		end := min(start+size, len(planned))
+		batch := planned[start:end]
+		if len(batch) == 1 {
+			errs = append(errs, p.postEach(ctx, batch)...)
+			continue
+		}
+		if err := p.postBatch(ctx, batch); err != nil {
+			p.Log.Warn("batched supply post failed; posting these assets individually",
+				"assets", len(batch), "err", err)
+			errs = append(errs, p.postEach(ctx, batch)...)
+		}
+	}
+	return errs
+}
+
+// postEach signs one transaction per planned post.
+func (p *Poster) postEach(ctx context.Context, planned []*plannedPost) []error {
+	var errs []error
+	for _, post := range planned {
+		if err := p.postPlanned(ctx, post); err != nil {
+			errs = append(errs, fmt.Errorf("%s:%s: %w", post.code, post.issuer, err))
+		}
+	}
+	return errs
 }
 
 // pruneBreakdowns deletes the breakdowns of posts that never reached the
@@ -271,7 +337,19 @@ func (p *Poster) pruneBreakdowns(ctx context.Context) error {
 	return nil
 }
 
-func (p *Poster) postOne(ctx context.Context, sac, code, issuer string) error {
+// plannedPost is one asset's snapshot, decided and saved but not yet signed.
+type plannedPost struct {
+	sac, code, issuer string
+	breakdown         horizon.Breakdown
+	// hash is the breakdown's hash, already saved and awaiting confirmation.
+	hash string
+}
+
+// plan decides whether sac needs a new snapshot and prepares it, returning nil
+// when the chain is already up to date. Everything that can fail before a
+// signature happens here: reading Horizon, comparing with the chain, waiting
+// for the RPC, cross-checking and saving the breakdown.
+func (p *Poster) plan(ctx context.Context, sac, code, issuer string) (*plannedPost, error) {
 	b, err := p.Horizon.Supply(ctx, code, issuer)
 	zeroSupply := errors.Is(err, horizon.ErrAssetNotFound)
 	if zeroSupply {
@@ -280,17 +358,17 @@ func (p *Poster) postOne(ctx context.Context, sac, code, issuer string) error {
 		// leaving the asset as 'unknown'. REPOST_AFTER still applies.
 		b = zeroBreakdown(code, issuer)
 	} else if err != nil {
-		return err
+		return nil, err
 	}
 
 	unauthorized, err := horizon.ParseAmount(b.Unauthorized)
 	if err != nil {
-		return fmt.Errorf("parse unauthorized supply: %w", err)
+		return nil, fmt.Errorf("parse unauthorized supply: %w", err)
 	}
 	if unauthorized.Sign() > 0 {
 		p.Log.Warn("asset has unauthorized balances; skipping supply post",
 			"code", code, "issuer", issuer, "sac", sac, "unauthorized_amount", unauthorized.String())
-		return nil
+		return nil, nil
 	}
 
 	// The ledger in the breakdown is the one Horizon read the balances at. It
@@ -301,14 +379,14 @@ func (p *Poster) postOne(ctx context.Context, sac, code, issuer string) error {
 	if zeroSupply {
 		rpcLatest, err := p.RPC.GetLatestLedger(ctx)
 		if err != nil {
-			return fmt.Errorf("getLatestLedger: %w", err)
+			return nil, fmt.Errorf("getLatestLedger: %w", err)
 		}
 		b.Ledger = rpcLatest.Sequence
 	}
 
 	last, err := p.onChainSupply(ctx, sac)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if last != nil && p.Metrics != nil {
 		p.Metrics.RecordLastSupplyPost(sac, last.Timestamp)
@@ -320,21 +398,21 @@ func (p *Poster) postOne(ctx context.Context, sac, code, issuer string) error {
 		// another instance) is unverifiable, so replace it with one we can.
 		servable, err := p.Store.HasBreakdown(ctx, last.BreakdownHash)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if servable {
 			// The ledger holds this hash, so the breakdown backs a real
 			// snapshot even if the post looked like it failed or ingestion has
 			// not seen its event yet.
 			if err := p.Store.ConfirmBreakdown(ctx, last.BreakdownHash); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if unchanged && recent && servable {
-			return nil
+			return nil, nil
 		}
 		if b.Ledger <= last.Ledger {
-			return nil // chain has not advanced past the posted snapshot yet.
+			return nil, nil // chain has not advanced past the posted snapshot yet.
 		}
 		p.warnOnDecimalMismatch(code, issuer, sac, last.Amount, last.Ledger, b.TotalInt(), b.Ledger)
 	}
@@ -344,7 +422,7 @@ func (p *Poster) postOne(ctx context.Context, sac, code, issuer string) error {
 	// the label.
 	if !zeroSupply {
 		if err := p.waitForLedger(ctx, b.Ledger); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -352,7 +430,7 @@ func (p *Poster) postOne(ctx context.Context, sac, code, issuer string) error {
 	// snapshot has nothing a second Horizon can confirm or deny.
 	if !zeroSupply {
 		if err := p.crossCheck(ctx, b, code, issuer); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -361,26 +439,40 @@ func (p *Poster) postOne(ctx context.Context, sac, code, issuer string) error {
 	// landed.
 	hash := b.Hash()
 	if err := p.Store.SaveBreakdown(ctx, hash, sac, b.Canonical()); err != nil {
-		return fmt.Errorf("save breakdown: %w", err)
+		return nil, fmt.Errorf("save breakdown: %w", err)
 	}
 
-	sacVal, err := soroban.AddressVal(sac)
+	return &plannedPost{sac: sac, code: code, issuer: issuer, breakdown: b, hash: hash}, nil
+}
+
+// supplyArgs are one snapshot's `post_supply` arguments after the poster.
+func (post *plannedPost) supplyArgs() ([]xdr.ScVal, error) {
+	sacVal, err := soroban.AddressVal(post.sac)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	amountVal, err := soroban.I128Val(post.breakdown.TotalInt())
+	if err != nil {
+		return nil, err
+	}
+	hashVal, err := soroban.BytesN32Val(post.hash)
+	if err != nil {
+		return nil, err
+	}
+	return []xdr.ScVal{sacVal, amountVal, soroban.U32Val(post.breakdown.Ledger), hashVal}, nil
+}
+
+// postPlanned signs one snapshot with `post_supply`.
+func (p *Poster) postPlanned(ctx context.Context, post *plannedPost) error {
 	posterVal, err := soroban.AddressVal(p.Invoker.Address())
 	if err != nil {
 		return err
 	}
-	amountVal, err := soroban.I128Val(b.TotalInt())
+	rest, err := post.supplyArgs()
 	if err != nil {
 		return err
 	}
-	hashVal, err := soroban.BytesN32Val(hash)
-	if err != nil {
-		return err
-	}
-	args := []xdr.ScVal{posterVal, sacVal, amountVal, soroban.U32Val(b.Ledger), hashVal}
+	args := append([]xdr.ScVal{posterVal}, rest...)
 	if p.Metrics != nil {
 		p.Metrics.SupplyPostAttempted()
 	}
@@ -396,13 +488,80 @@ func (p *Poster) postOne(ctx context.Context, sac, code, issuer string) error {
 	}
 	if p.Metrics != nil {
 		p.Metrics.SupplyPostSucceeded()
-		p.Metrics.RecordLastSupplyPost(sac, p.Now())
+		p.Metrics.RecordLastSupplyPost(post.sac, p.Now())
 	}
-	if err := p.Store.ConfirmBreakdown(ctx, hash); err != nil {
+	if err := p.Store.ConfirmBreakdown(ctx, post.hash); err != nil {
 		return fmt.Errorf("posted supply in %s but could not confirm its breakdown: %w", res.TxHash, err)
 	}
-	p.Log.Info("posted supply", "code", code, "amount", b.Total, "at_ledger", b.Ledger, "tx", res.TxHash)
+	p.Log.Info("posted supply", "code", post.code, "amount", post.breakdown.Total,
+		"at_ledger", post.breakdown.Ledger, "tx", res.TxHash)
 	return nil
+}
+
+// postBatch signs several snapshots in one transaction with the coverage
+// ledger's `post_supply_many(poster, Vec<SupplyPost>)` (#275).
+//
+// Every snapshot in the call either lands or none does, which is what makes
+// the fallback in submit safe to retry one at a time: a refused batch has
+// posted nothing. Each entry is the struct `post_supply` takes field for
+// field — sac, amount, ledger, breakdown_hash — so the two entry points agree
+// on what a snapshot is.
+func (p *Poster) postBatch(ctx context.Context, batch []*plannedPost) error {
+	posterVal, err := soroban.AddressVal(p.Invoker.Address())
+	if err != nil {
+		return err
+	}
+	entries := make([]xdr.ScVal, 0, len(batch))
+	for _, post := range batch {
+		args, err := post.supplyArgs()
+		if err != nil {
+			return err
+		}
+		entry, err := soroban.StructVal(map[string]xdr.ScVal{
+			"sac":            args[0],
+			"amount":         args[1],
+			"ledger":         args[2],
+			"breakdown_hash": args[3],
+		})
+		if err != nil {
+			return err
+		}
+		entries = append(entries, entry)
+	}
+	if p.Metrics != nil {
+		for range batch {
+			p.Metrics.SupplyPostAttempted()
+		}
+	}
+	res, err := p.Invoker.Invoke(ctx, p.LedgerID, "post_supply_many",
+		[]xdr.ScVal{posterVal, soroban.VecVal(entries)})
+	if err != nil {
+		// Nothing landed, so every breakdown in the batch stays unconfirmed
+		// and the caller may post them individually.
+		if p.Metrics != nil {
+			for range batch {
+				p.Metrics.SupplyPostFailed()
+			}
+		}
+		return fmt.Errorf("post_supply_many (%d assets): %w", len(batch), err)
+	}
+	var errs []error
+	for _, post := range batch {
+		if p.Metrics != nil {
+			p.Metrics.SupplyPostSucceeded()
+			p.Metrics.RecordLastSupplyPost(post.sac, p.Now())
+		}
+		if err := p.Store.ConfirmBreakdown(ctx, post.hash); err != nil {
+			errs = append(errs, fmt.Errorf("posted supply for %s in %s but could not confirm its breakdown: %w",
+				post.code, res.TxHash, err))
+		}
+	}
+	codes := make([]string, 0, len(batch))
+	for _, post := range batch {
+		codes = append(codes, post.code)
+	}
+	p.Log.Info("posted supply in one transaction", "assets", codes, "tx", res.TxHash)
+	return errors.Join(errs...)
 }
 
 // waitForLedger blocks until the RPC's latest ledger is at least want, up to

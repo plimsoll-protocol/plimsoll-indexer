@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/plimsoll-protocol/plimsoll-indexer/internal/coverage"
+	"github.com/plimsoll-protocol/plimsoll-indexer/internal/webhook"
 )
 
 const webhookSAC = "CSACWEBHOOK"
@@ -131,11 +133,13 @@ func (f *fakeWebhookStore) RecordCoverageWebhookAttempt(_ context.Context, id in
 // webhookReceiver is an httptest receiver that records requests and answers
 // with the given status codes in order, repeating the last one.
 type webhookReceiver struct {
-	mu      sync.Mutex
-	bodies  [][]byte
-	signs   []string
-	status  []int
-	receive int
+	mu         sync.Mutex
+	bodies     [][]byte
+	signs      []string
+	timestamps []string
+	tsSigs     []string
+	status     []int
+	receive    int
 }
 
 func newWebhookReceiver(status ...int) (*httptest.Server, *webhookReceiver) {
@@ -145,6 +149,8 @@ func newWebhookReceiver(status ...int) (*httptest.Server, *webhookReceiver) {
 		rec.mu.Lock()
 		rec.bodies = append(rec.bodies, body)
 		rec.signs = append(rec.signs, r.Header.Get("X-Plimsoll-Signature"))
+		rec.timestamps = append(rec.timestamps, r.Header.Get(webhook.TimestampHeader))
+		rec.tsSigs = append(rec.tsSigs, r.Header.Get(webhook.TimestampedSignatureHeader))
 		code := http.StatusOK
 		if len(rec.status) > 0 {
 			i := rec.receive
@@ -214,6 +220,12 @@ func TestWebhookNotifierDeliversSignedPayloadOnce(t *testing.T) {
 	body := rec.bodies[0]
 	if want := signWebhook("s3cret", body); rec.signs[0] != want {
 		t.Fatalf("signature = %q, want %q", rec.signs[0], want)
+	}
+	if got, want := rec.timestamps[0], strconv.FormatInt(now.Unix(), 10); got != want {
+		t.Fatalf("timestamp = %q, want %q", got, want)
+	}
+	if !webhook.VerifyTimestampedSignature(body, "s3cret", now, now, rec.tsSigs[0], 0) {
+		t.Fatalf("timestamped signature = %q does not verify", rec.tsSigs[0])
 	}
 	var p webhookPayload
 	if err := json.Unmarshal(body, &p); err != nil {

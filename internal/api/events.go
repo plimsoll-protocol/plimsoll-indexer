@@ -90,7 +90,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, sac string
 			// The headers are already out, so the only honest signal left is
 			// closing the connection: the client reconnects and resumes from
 			// the last frame it received.
-			s.Log.Warn("event replay failed, closing stream", "last_event_id", lastID, "err", err)
+			s.logger(r).Warn("event replay failed, closing stream", "last_event_id", lastID, "err", err)
 			return
 		}
 	}

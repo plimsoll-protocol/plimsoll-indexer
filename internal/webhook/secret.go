@@ -11,8 +11,25 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
+)
+
+const (
+	// SignatureHeader carries the HMAC-SHA256 of the exact request body,
+	// prefixed with "sha256=".
+	SignatureHeader = "X-Plimsoll-Signature-256"
+	// TimestampHeader carries the Unix seconds used to sign a delivery.
+	TimestampHeader = "X-Plimsoll-Timestamp"
+	// TimestampedSignatureHeader carries the HMAC-SHA256 of
+	// "<unix-timestamp>.<body>", which lets consumers reject old replays.
+	TimestampedSignatureHeader = "X-Plimsoll-Signature-V1"
+	// DefaultSignatureTolerance is how far a delivery timestamp may be from
+	// the receiver's clock when checking a timestamped signature.
+	DefaultSignatureTolerance = 5 * time.Minute
 )
 
 // SecretCodec encrypts webhook secrets at rest so delivery can use the
@@ -97,6 +114,53 @@ func hmacSHA256(key, message []byte) []byte {
 	h := hmac.New(sha256.New, key)
 	_, _ = h.Write(message)
 	return h.Sum(nil)
+}
+
+// SignTimestamped returns the signature for payload bound to at:
+// "sha256=" followed by the hex HMAC-SHA256 of "<unix-seconds>.<payload>".
+// Binding the timestamp prevents a captured delivery from being replayed after
+// the receiver's tolerance window.
+func SignTimestamped(payload []byte, secret string, at time.Time) string {
+	ts := strconv.FormatInt(at.UTC().Unix(), 10)
+	message := make([]byte, 0, len(ts)+1+len(payload))
+	message = append(message, ts...)
+	message = append(message, '.')
+	message = append(message, payload...)
+	return "sha256=" + hex.EncodeToString(hmacSHA256([]byte(secret), message))
+}
+
+// VerifySignature checks an X-Plimsoll-Signature-256 header value against
+// payload and secret in constant time.
+func VerifySignature(payload []byte, secret, header string) bool {
+	want := Sign(payload, secret)
+	return len(header) == len(want) && subtle.ConstantTimeCompare([]byte(header), []byte(want)) == 1
+}
+
+// VerifyTimestampedSignature checks a timestamped signature value against
+// payload, secret, at and the receiver's clock. tolerance <= 0 uses
+// DefaultSignatureTolerance.
+func VerifyTimestampedSignature(payload []byte, secret string, at, now time.Time, header string, tolerance time.Duration) bool {
+	if tolerance <= 0 {
+		tolerance = DefaultSignatureTolerance
+	}
+	diff := now.Sub(at)
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > tolerance {
+		return false
+	}
+	want := SignTimestamped(payload, secret, at)
+	return len(header) == len(want) && subtle.ConstantTimeCompare([]byte(header), []byte(want)) == 1
+}
+
+// SetSignatureHeaders writes the body signature, timestamp and timestamped
+// signature headers for one delivery.
+func SetSignatureHeaders(req *http.Request, payload []byte, secret string, at time.Time) {
+	timestamp := at.UTC().Truncate(time.Second)
+	req.Header.Set(SignatureHeader, Sign(payload, secret))
+	req.Header.Set(TimestampHeader, strconv.FormatInt(timestamp.Unix(), 10))
+	req.Header.Set(TimestampedSignatureHeader, SignTimestamped(payload, secret, timestamp))
 }
 
 // ValidateURL accepts HTTPS destinations only. Destinations are explicitly

@@ -3,9 +3,6 @@ package worker
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +13,7 @@ import (
 	"time"
 
 	"github.com/plimsoll-protocol/plimsoll-indexer/internal/coverage"
+	"github.com/plimsoll-protocol/plimsoll-indexer/internal/webhook"
 )
 
 const (
@@ -163,6 +161,7 @@ func (n *WebhookNotifier) post(ctx context.Context, d coverage.WebhookDelivery) 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "plimsoll-indexer")
 	req.Header.Set("X-Plimsoll-Signature", signWebhook(n.Secret, d.Payload))
+	webhook.SetSignatureHeaders(req, d.Payload, n.Secret, n.now())
 	req.Header.Set("X-Plimsoll-Delivery", strconv.FormatInt(d.ID, 10))
 
 	resp, err := n.client().Do(req)
@@ -246,10 +245,8 @@ func webhookPayloadFor(h coverage.Webhook, cov *coverage.Result, sentAt time.Tim
 	return body, nil
 }
 
-// signWebhook returns the value of the X-Plimsoll-Signature header:
+// signWebhook returns the value of the legacy X-Plimsoll-Signature header:
 // "sha256=" followed by the lower-case hex HMAC-SHA256 of body under secret.
 func signWebhook(secret string, body []byte) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write(body)
-	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	return webhook.Sign(body, secret)
 }

@@ -40,7 +40,7 @@ func (s *Server) connectionHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if err != nil {
 		// The cause can name the database host, so it is logged, not returned.
-		s.Log.Error("database connection check failed", "err", err)
+		s.logger(r).Error("database connection check failed", "err", err)
 		writeErrorDetails(w, http.StatusServiceUnavailable, codeDBUnavailable, "database is unavailable",
 			map[string]any{"latency_ms": latency, "pool": pool})
 		return

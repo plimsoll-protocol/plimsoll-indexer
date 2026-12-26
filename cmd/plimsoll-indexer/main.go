@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -20,8 +21,13 @@ import (
 
 	"github.com/stellar/go-stellar-sdk/clients/rpcclient"
 	"github.com/stellar/go-stellar-sdk/keypair"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/reflection"
 
 	"github.com/plimsoll-protocol/plimsoll-indexer/internal/api"
+	"github.com/plimsoll-protocol/plimsoll-indexer/internal/api/grpcv1"
 	"github.com/plimsoll-protocol/plimsoll-indexer/internal/buildinfo"
 	"github.com/plimsoll-protocol/plimsoll-indexer/internal/changelog"
 	"github.com/plimsoll-protocol/plimsoll-indexer/internal/config"
@@ -34,32 +40,36 @@ import (
 	"github.com/plimsoll-protocol/plimsoll-indexer/internal/soroban"
 	"github.com/plimsoll-protocol/plimsoll-indexer/internal/stellartoml"
 	"github.com/plimsoll-protocol/plimsoll-indexer/internal/store"
-	"github.com/plimsoll-protocol/plimsoll-indexer/internal/telemetry"
 	"github.com/plimsoll-protocol/plimsoll-indexer/internal/webhook"
 	"github.com/plimsoll-protocol/plimsoll-indexer/internal/worker"
-	"go.opentelemetry.io/otel"
 )
+
+// batchCommands are the subcommands that do a piece of work and end. Their
+// metrics are pushed, since no scrape would catch them (see runBatch).
+var batchCommands = map[string]func(args []string) int{
+	"verify":              runVerifyCommand,
+	"replay":              func(args []string) int { return runReplayCommand(args, os.Stdout, os.Stderr) },
+	"migrate":             func(args []string) int { return runMigrateCommand(args, os.Stdout, os.Stderr) },
+	"reindex":             runReindexCommand,
+	"backfill":            runBackfillCommand,
+	"backfill-event-type": runBackfillEventTypeCommand,
+	"backup":              func(args []string) int { return runBackupCommand(args, os.Stdout, os.Stderr) },
+	"restore":             func(args []string) int { return runRestoreCommand(args, os.Stdout, os.Stderr) },
+}
 
 func main() {
 	if len(os.Args) > 1 {
 		args := os.Args[2:]
 		switch os.Args[1] {
-		case "verify":
-			os.Exit(runVerifyCommand(args))
-		case "replay":
-			os.Exit(runReplayCommand(args, os.Stdout, os.Stderr))
 		case "healthcheck":
 			os.Exit(runHealthcheck())
 		case "keygen":
 			os.Exit(runKeygenCommand(args))
-		case "migrate":
-			os.Exit(runMigrateCommand(args, os.Stdout, os.Stderr))
-		case "reindex":
-			os.Exit(runReindexCommand(args))
-		case "backfill":
-			os.Exit(runBackfillCommand(args))
-		case "backfill-event-type":
-			os.Exit(runBackfillEventTypeCommand(args))
+		}
+		// Batch subcommands do a piece of work and end; runBatch pushes their
+		// metrics when PUSHGATEWAY_URL is set, since no scrape would catch them.
+		if command, ok := batchCommands[os.Args[1]]; ok {
+			os.Exit(runBatch(os.Args[1], os.Stderr, func() int { return command(args) }))
 		}
 	}
 
@@ -78,33 +88,111 @@ func main() {
 	})
 	build := buildinfo.Get()
 	loggers.base.Info("starting plimsoll-indexer", "version", build.Version, "commit", build.Commit, "go", build.Go)
-	if err := run(cfg, build, loggers); err != nil {
-		loggers.base.Error("indexer stopped", "err", err)
-		os.Exit(1)
+	if cfg.MultiNetwork {
+		if err := runMultiNetwork(cfg, build, loggers); err != nil {
+			loggers.base.Error("multi-network indexer stopped", "err", err)
+			os.Exit(1)
+		}
+	} else {
+		if err := run(cfg, build, loggers); err != nil {
+			loggers.base.Error("indexer stopped", "err", err)
+			os.Exit(1)
+		}
 	}
+}
+
+// backupCheckInterval is how often the age of the newest backup is checked.
+const backupCheckInterval = 15 * time.Minute
+
+func runMultiNetwork(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) error {
+	log := loggers.base
+	log.Info("starting multi-network indexer", "version", build.Version)
+
+	testnetCfg := cfg
+	testnetCfg.RPCURL = cfg.TestnetRPCURL
+	testnetCfg.RPCURLs = []string{cfg.TestnetRPCURL}
+	testnetCfg.NetworkPassphrase = cfg.TestnetPassphrase
+	if cfg.TestnetCoverageID != "" {
+		testnetCfg.CoverageLedgerID = cfg.TestnetCoverageID
+	}
+	if cfg.TestnetRegistryID != "" {
+		testnetCfg.ReporterRegistryID = cfg.TestnetRegistryID
+	}
+
+	mainnetCfg := cfg
+	mainnetCfg.RPCURL = cfg.MainnetRPCURL
+	mainnetCfg.RPCURLs = []string{cfg.MainnetRPCURL}
+	mainnetCfg.NetworkPassphrase = cfg.MainnetPassphrase
+	if cfg.MainnetCoverageID != "" {
+		mainnetCfg.CoverageLedgerID = cfg.MainnetCoverageID
+	}
+	if cfg.MainnetRegistryID != "" {
+		mainnetCfg.ReporterRegistryID = cfg.MainnetRegistryID
+	}
+
+	var wg sync.WaitGroup
+	errChan := make(chan error, 2)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		testnetLoggers := &componentLoggers{
+			base:        loggers.base.With("network", "testnet"),
+			api:         loggers.api.With("network", "testnet"),
+			worker:      loggers.worker.With("network", "testnet"),
+			ingest:      loggers.ingest.With("network", "testnet"),
+			baseLevel:   loggers.baseLevel,
+			workerLevel: loggers.workerLevel,
+			apiLevel:    loggers.apiLevel,
+			ingestLevel: loggers.ingestLevel,
+		}
+		if err := run(testnetCfg, build, testnetLoggers); err != nil && !errors.Is(err, context.Canceled) {
+			errChan <- fmt.Errorf("testnet: %w", err)
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		mainnetLoggers := &componentLoggers{
+			base:        loggers.base.With("network", "mainnet"),
+			api:         loggers.api.With("network", "mainnet"),
+			worker:      loggers.worker.With("network", "mainnet"),
+			ingest:      loggers.ingest.With("network", "mainnet"),
+			baseLevel:   loggers.baseLevel,
+			workerLevel: loggers.workerLevel,
+			apiLevel:    loggers.apiLevel,
+			ingestLevel: loggers.ingestLevel,
+		}
+		if err := run(mainnetCfg, build, mainnetLoggers); err != nil && !errors.Is(err, context.Canceled) {
+			errChan <- fmt.Errorf("mainnet: %w", err)
+		}
+	}()
+
+	wg.Wait()
+	close(errChan)
+
+	var errs []error
+	for err := range errChan {
+		errs = append(errs, err)
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	return nil
 }
 
 func run(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) error {
 	log := loggers.base
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	jobs := &jobGroup{}
-
-	if telemetry.TracesConfigured() {
-		traceProvider, err := telemetry.NewTraceProvider(ctx)
-		if err != nil {
-			return fmt.Errorf("configure OpenTelemetry tracing: %w", err)
-		}
-		otel.SetTracerProvider(traceProvider)
-		defer func() {
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-			defer cancel()
-			if err := traceProvider.Shutdown(shutdownCtx); err != nil {
-				log.Error("shut down OpenTelemetry tracing", "err", err)
-			}
-		}()
-		log.Info("OpenTelemetry tracing enabled")
-	}
+	// workCtx is what in-flight jobs run under. It is cancelled only after the
+	// shutdown budget runs out, so a transaction already sent (the supply
+	// poster's poll, for example) can finish instead of being aborted the
+	// moment SIGTERM arrives (#309).
+	workCtx, cancelWork := context.WithCancel(context.Background())
+	defer cancelWork()
+	jobs := &jobGroup{workCtx: workCtx}
 
 	stopReload := watchLogLevelReload(ctx, loggers, config.LoadLogLevels)
 	defer stopReload()
@@ -121,11 +209,39 @@ func run(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) err
 		log.Info("secrets loaded", "provider", cfg.SecretsProvider)
 	}
 
-	db, err := store.OpenWithPassword(ctx, cfg.DatabaseURL, cfg.DatabasePassword)
+	db, err := store.OpenWithOptions(ctx, cfg.DatabaseURL, cfg.DatabasePassword, store.OpenOptions{
+		MaxConns:        cfg.DatabasePoolMaxConns,
+		MaxConnIdleTime: cfg.DatabasePoolMaxConnIdleTime,
+		SkipMigrations:  !cfg.DatabaseAutoMigrate,
+		ConnectAttempts: cfg.DatabaseConnectRetries,
+		RetryBaseDelay:  cfg.DatabaseRetryBaseDelay,
+		RetryMaxDelay:   cfg.DatabaseRetryMaxDelay,
+		Timeouts:        storeTimeouts(cfg),
+	})
 	if err != nil {
 		return err
 	}
 	defer db.Close()
+	var apiReader api.Reader = db
+	if cfg.DatabaseReadReplicaURL != "" {
+		replicaPassword := cfg.DatabaseReadReplicaPassword
+		if replicaPassword == "" {
+			replicaPassword = cfg.DatabasePassword
+		}
+		replica, err := store.OpenReadReplicaWithOptions(ctx, cfg.DatabaseReadReplicaURL, replicaPassword, store.OpenOptions{
+			MaxConns:        cfg.DatabasePoolMaxConns,
+			MaxConnIdleTime: cfg.DatabasePoolMaxConnIdleTime,
+			ConnectAttempts: cfg.DatabaseConnectRetries,
+			RetryBaseDelay:  cfg.DatabaseRetryBaseDelay,
+			RetryMaxDelay:   cfg.DatabaseRetryMaxDelay,
+		})
+		if err != nil {
+			return fmt.Errorf("open database read replica: %w", err)
+		}
+		defer replica.Close()
+		apiReader = replica
+		log.Info("API reads routed to database read replica")
+	}
 
 	// Ingestion publishes into this hub, and /v1/events streams from it. It is
 	// in-process: one instance fans out to its own clients, and a reconnecting
@@ -221,19 +337,14 @@ func run(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) err
 		RPCs:                   rpcClients,
 		RPCURLs:                cfg.RPCURLs,
 		Store:                  db,
-		SupplyDropDispatcher:   webhookDispatcher,
 		ContractIDs:            []string{cfg.CoverageLedgerID, cfg.ReporterRegistryID},
 		StartLedger:            cfg.StartLedger,
 		Workers:                cfg.IngestWorkers,
 		ReporterStaleThreshold: cfg.ReporterStaleThreshold,
+		FailoverCooldown:       cfg.RPCFailoverCooldown,
 		Events:                 cfg.EventFilter,
+		BatchSize:              cfg.IngestBatchSize,
 		Log:                    ingestLog,
-	}
-	if cfg.SlackWebhookURL != "" || cfg.DiscordWebhookURL != "" {
-		ingester.SupplyDropNotifier = &worker.CoverageDropNotifier{
-			SlackURL:   cfg.SlackWebhookURL,
-			DiscordURL: cfg.DiscordWebhookURL,
-		}
 	}
 	if observations != nil {
 		ingester.Metrics = observations
@@ -250,15 +361,17 @@ func run(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) err
 	// before the API starts answering.
 	reportersLog := loggers.ingest.With("job", "reporters")
 	reporterIngester := &worker.Ingester{
-		RPC:         rpc,
-		RPCs:        rpcClients,
-		RPCURLs:     cfg.RPCURLs,
-		Store:       db,
-		ContractIDs: []string{cfg.ReporterRegistryID},
-		RegistryID:  cfg.ReporterRegistryID,
-		StartLedger: cfg.StartLedger,
-		Events:      cfg.EventFilter,
-		Log:         reportersLog,
+		RPC:              rpc,
+		RPCs:             rpcClients,
+		RPCURLs:          cfg.RPCURLs,
+		Store:            db,
+		ContractIDs:      []string{cfg.ReporterRegistryID},
+		RegistryID:       cfg.ReporterRegistryID,
+		StartLedger:      cfg.StartLedger,
+		FailoverCooldown: cfg.RPCFailoverCooldown,
+		Events:           cfg.EventFilter,
+		BatchSize:        cfg.IngestBatchSize,
+		Log:              reportersLog,
 	}
 	if err := reporterIngester.RunReporters(ctx); err != nil {
 		reportersLog.Error("initial reporter ingest failed", "err", err)
@@ -267,22 +380,39 @@ func run(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) err
 
 	// Repairs what an ingestion gap lost by reading contract state back.
 	// Reading is simulation, so this needs no key and runs even on an instance
-	// that cannot sign.
+	// that cannot sign. RECONCILE_INTERVAL=0 turns periodic reconciliation off.
 	reconcileLog := loggers.worker.With("job", "reconcile")
-	reconciler := &worker.Reconciler{
-		Invoker:            &soroban.Reader{RPC: rpc},
-		Store:              db,
-		LedgerID:           cfg.CoverageLedgerID,
-		ReporterRegistryID: cfg.ReporterRegistryID,
-		Events:             cfg.EventFilter,
-		Log:                reconcileLog,
+	if cfg.ReconcileInterval > 0 {
+		reconciler := &worker.Reconciler{
+			Invoker:            &soroban.Reader{RPC: rpc},
+			Store:              db,
+			LedgerID:           cfg.CoverageLedgerID,
+			ReporterRegistryID: cfg.ReporterRegistryID,
+			Events:             cfg.EventFilter,
+			Log:                reconcileLog,
+		}
+		if err := reconciler.Run(ctx); err != nil {
+			reconcileLog.Error("initial reconcile failed", "err", err)
+		}
+		jobs.startEvery(ctx, "reconcile", cfg.ReconcileInterval, reconcileLog, reconciler.Run)
+		reconcileLog.Info("periodic reconciliation enabled", "interval", cfg.ReconcileInterval)
+	} else {
+		reconcileLog.Info("periodic reconciliation disabled (RECONCILE_INTERVAL=0)")
 	}
-	if err := reconciler.Run(ctx); err != nil {
-		reconcileLog.Error("initial reconcile failed", "err", err)
-	}
-	jobs.startEvery(ctx, "reconcile", cfg.ReconcileInterval, reconcileLog, reconciler.Run)
 
-if cfg.VacuumInterval > 0 {
+	// Lowers the score of reporters that have gone dark (#267). The score is
+	// recomputed from the last report date, so the pass is idempotent and a
+	// reporter who reports again recovers it.
+	scoreLog := loggers.worker.With("job", "reporter_score_decay")
+	scoreDecay := &worker.ReporterScoreDecay{
+		Store:       db,
+		Grace:       cfg.ReporterScoreGrace,
+		DecayPerDay: cfg.ReporterScoreDecayPerDay,
+		Log:         scoreLog,
+	}
+	jobs.startEvery(ctx, "reporter_score_decay", cfg.ReporterScoreInterval, scoreLog, scoreDecay.Run)
+
+	if cfg.VacuumInterval > 0 {
 		vacuumLog := loggers.worker.With("job", "vacuum")
 		jobs.startEvery(ctx, "vacuum", cfg.VacuumInterval, vacuumLog, func(ctx context.Context) error {
 			return db.VacuumAll(ctx)
@@ -312,6 +442,7 @@ if cfg.VacuumInterval > 0 {
 		gapLog.Error("initial coverage gap check failed", "err", err)
 	}
 	jobs.startEvery(ctx, "coverage-gap", cfg.IngestInterval, gapLog, coverageGapMonitor.Run)
+
 	// Records which code each contract runs, so stored events carry the
 	// version that emitted them (#283). Reads the chain only for a contract
 	// with no code history or after an upgrade, so most runs make no calls.
@@ -325,7 +456,9 @@ if cfg.VacuumInterval > 0 {
 	if err := contractCode.Run(ctx); err != nil {
 		codeLog.Error("initial contract code read failed", "err", err)
 	}
-	jobs.startEvery(ctx, "contract_code", cfg.ReconcileInterval, codeLog, contractCode.Run)
+	if cfg.ReconcileInterval > 0 {
+		jobs.startEvery(ctx, "contract_code", cfg.ReconcileInterval, codeLog, contractCode.Run)
+	}
 
 	tomlLog := loggers.worker.With("job", "toml")
 	tomlSync := &worker.TomlSync{
@@ -343,6 +476,18 @@ if cfg.VacuumInterval > 0 {
 	// Checks every minute; each asset is refreshed once per TOML_INTERVAL.
 	jobs.startEvery(ctx, "toml", time.Minute, tomlLog, tomlSync.Run)
 
+	// Retries events that failed decoding or processing (#306). Each row backs
+	// off exponentially and is marked dead after EVENT_DLQ_MAX_ATTEMPTS.
+	dlqLog := loggers.worker.With("job", "event_dlq")
+	dlqRetrier := &worker.EventDLQRetrier{
+		Store:       db,
+		Filter:      cfg.EventFilter,
+		MaxAttempts: cfg.EventDLQMaxAttempts,
+		BaseBackoff: cfg.EventDLQRetryBase,
+		Log:         dlqLog,
+	}
+	jobs.startEvery(ctx, "event_dlq", cfg.EventDLQInterval, dlqLog, dlqRetrier.Run)
+
 	if cfg.WebhookSigningSecret != "" {
 		notifierLog := loggers.worker.With("job", "webhooks")
 		notifier := &worker.WebhookNotifier{
@@ -352,6 +497,28 @@ if cfg.VacuumInterval > 0 {
 			Now:    time.Now,
 		}
 		jobs.startEvery(ctx, "webhooks", cfg.WebhookInterval, notifierLog, notifier.Run)
+	}
+
+	// Keeps a partition of reserve_reports ready for the months to come. One
+	// is needed once a month; checking hourly retries a failure soon.
+	partitionsLog := loggers.worker.With("job", "partitions")
+	partitions := &worker.Partitions{Store: db, Log: partitionsLog, Now: time.Now}
+	jobs.startEvery(ctx, "partitions", time.Hour, partitionsLog, partitions.Run)
+
+	backupLog := loggers.worker.With("job", "backup")
+	if cfg.Backup.Enabled() {
+		bucket, err := newBackupBucket(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		backups := newBackupJob(cfg, db, bucket, backupLog)
+		backups.LastSuccess = gauges.NewGauge("plimsoll_backup_last_success_timestamp_seconds",
+			"Unix time of the newest database backup in the bucket.")
+		backupLog.Info("backups enabled", "bucket", cfg.Backup.Bucket, "interval", cfg.Backup.Interval, "keep", cfg.Backup.Keep)
+		// Looks whether one is due; a failed backup is retried on the next tick.
+		jobs.startEvery(ctx, "backup", min(backupCheckInterval, cfg.Backup.Interval), backupLog, backups.Run)
+	} else {
+		backupLog.Info("backups disabled (BACKUP_S3_BUCKET not set)")
 	}
 
 	retentionLog := loggers.worker.With("job", "retention")
@@ -372,7 +539,7 @@ if cfg.VacuumInterval > 0 {
 		keepAwake := worker.NewKeepAwake(cfg.KeepAwakeURL)
 		kaLog := loggers.worker.With("job", "keepawake")
 		kaLog.Info("keep-awake enabled", "url", cfg.KeepAwakeURL, "interval", cfg.KeepAwakeInterval)
-		jobs.start(ctx, "keepawake", func(ctx context.Context) error {
+		jobs.start(ctx, "keepawake", func(context.Context) error {
 			// Wait one interval first: the HTTP server is not listening yet.
 			select {
 			case <-ctx.Done():
@@ -415,8 +582,10 @@ if cfg.VacuumInterval > 0 {
 			LedgerID:     cfg.CoverageLedgerID,
 			RepostAfter:  cfg.RepostAfter,
 			DecimalCheck: cfg.DecimalCheckEnabled,
-			Log:          posterLog,
-			Now:          time.Now,
+			// #275: one transaction per asset unless the operator opts in.
+			MaxPostsPerBatch: int(cfg.PosterMaxBatch),
+			Log:              posterLog,
+			Now:              time.Now,
 		}
 		if observations != nil {
 			poster.Metrics = observations
@@ -439,8 +608,7 @@ if cfg.VacuumInterval > 0 {
 
 	var graphqlHandler http.Handler
 	if cfg.GraphQLEnabled {
-		graphqlHandler = graphql.NewHandlerWithEvents(db, cfg.IsProduction(), hub,
-			loggers.api.With("component", "graphql"), cfg.CORSOrigins)
+		graphqlHandler = graphql.NewHandler(apiReader, cfg.IsProduction())
 		log.Info("graphql enabled", "introspection", !cfg.IsProduction())
 	} else {
 		log.Info("graphql disabled (ENABLE_GRAPHQL not set)")
@@ -454,7 +622,7 @@ if cfg.VacuumInterval > 0 {
 	}
 
 	apiServer := &api.Server{
-		Store: db,
+		Store: apiReader,
 		Network: api.NetworkInfo{
 			NetworkPassphrase:  cfg.NetworkPassphrase,
 			RPCURL:             cfg.RPCURL,
@@ -463,6 +631,7 @@ if cfg.VacuumInterval > 0 {
 			ReporterRegistryID: cfg.ReporterRegistryID,
 		},
 		CORS:                 cfg.CORSOrigins,
+		ReporterInterval:     cfg.ReporterStaleThreshold,
 		Log:                  loggers.api.With("component", "api"),
 		Now:                  time.Now,
 		Build:                build,
@@ -471,15 +640,35 @@ if cfg.VacuumInterval > 0 {
 		WebhookAdminToken:    cfg.WebhookAdminToken,
 		WebhookAPIKeys:       cfg.WebhookAPIKeys,
 		WebhookCodec:         webhookCodec,
+		APIKeyAuthEnabled:    cfg.APIKeyAuthEnabled,
+		APIKeyValidator:      db,
 		CoverageWebhooks:     db,
 		WebhookSigningSecret: cfg.WebhookSigningSecret,
 		ReporterSuspensions:  db,
 		Changelog:            changes,
 		Events:               hub,
 		// Closing ctx ends live streams so shutdown does not wait on them.
-		Done:    ctx.Done(),
-		Gauges:  gauges,
-		Metrics: observations,
+		Done:                ctx.Done(),
+		Gauges:              gauges,
+		Metrics:             observations,
+		MaxRequestBodyBytes: cfg.MaxRequestBodyBytes,
+		Cache: api.NewResponseCache(api.CacheConfig{
+			DefaultTTL: cfg.QueryCacheTTL,
+			TTLs:       cfg.QueryCacheTTLs,
+		}),
+	}
+	if cfg.RateLimitEnabled && (cfg.RateLimitPerIP > 0 || cfg.RateLimitPerKey > 0) {
+		apiServer.RateLimit = api.NewRateLimiter(api.RateLimitConfig{
+			PerIP:  cfg.RateLimitPerIP,
+			PerKey: cfg.RateLimitPerKey,
+			Window: cfg.RateLimitWindow,
+		})
+		loggers.api.Info("rate limiting enabled",
+			"per_ip", cfg.RateLimitPerIP,
+			"per_key", cfg.RateLimitPerKey,
+			"window", cfg.RateLimitWindow.String())
+	} else {
+		loggers.api.Info("rate limiting disabled")
 	}
 	if webhookDispatcher != nil {
 		apiServer.WebhookRetryer = webhookDispatcher
@@ -493,6 +682,29 @@ if cfg.VacuumInterval > 0 {
 		IdleTimeout:       60 * time.Second, // Reclaims keep-alive connections that are left idle.
 		MaxHeaderBytes:    1 << 20,          // Caps request headers at 1 MiB to limit per-connection memory use.
 	}
+	var (
+		grpcServer *grpc.Server
+		grpcErr    = make(chan error, 1)
+	)
+	if cfg.GRPCPort != "" && cfg.GRPCPort != "0" {
+		lis, err := net.Listen("tcp", ":"+cfg.GRPCPort)
+		if err != nil {
+			return fmt.Errorf("listen gRPC: %w", err)
+		}
+		grpcServer = grpc.NewServer()
+		grpcv1.RegisterIndexerServer(grpcServer, api.NewGRPCServer(apiServer))
+		healthSrv := health.NewServer()
+		healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
+		healthpb.RegisterHealthServer(grpcServer, healthSrv)
+		reflection.Register(grpcServer)
+		go func() {
+			if err := grpcServer.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+				grpcErr <- err
+				stop()
+			}
+		}()
+		loggers.api.Info("gRPC listening", "addr", lis.Addr())
+	}
 	var shutdownDeadline atomic.Int64
 	go func() {
 		<-ctx.Done()
@@ -504,11 +716,42 @@ if cfg.VacuumInterval > 0 {
 	loggers.api.Info("listening", "addr", srv.Addr)
 	err = srv.ListenAndServe()
 	stop()
-	jobs.wait(shutdownRemaining(shutdownDeadline.Load(), cfg.ShutdownTimeout), log)
+	if grpcServer != nil {
+		stopped := make(chan struct{})
+		go func() {
+			grpcServer.GracefulStop()
+			close(stopped)
+		}()
+		select {
+		case <-stopped:
+		case <-time.After(cfg.ShutdownTimeout):
+			grpcServer.Stop()
+		}
+	}
+	if !jobs.wait(shutdownRemaining(shutdownDeadline.Load(), cfg.ShutdownTimeout), log) {
+		// The budget is spent: cancel anything still in flight so the process
+		// can exit. Normally jobs finish on their own first.
+		cancelWork()
+	}
+	select {
+	case err := <-grpcErr:
+		return fmt.Errorf("serve gRPC: %w", err)
+	default:
+	}
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
+}
+
+func storeTimeouts(cfg config.Config) store.QueryTimeouts {
+	return store.QueryTimeouts{
+		Default:   cfg.DBQueryTimeout,
+		Read:      cfg.DBReadTimeout,
+		Write:     cfg.DBWriteTimeout,
+		Migration: cfg.DBMigrationTimeout,
+		Ping:      cfg.DBPingTimeout,
+	}
 }
 
 func shutdownRemaining(deadlineUnixNano int64, fallback time.Duration) time.Duration {
@@ -524,6 +767,19 @@ type jobGroup struct {
 	active   int
 	done     chan struct{}
 	doneOnce sync.Once
+	// workCtx is passed to running jobs so they can finish after the stop
+	// context is cancelled. Nil means the stop context is used directly.
+	workCtx context.Context
+}
+
+func (g *jobGroup) jobContext(stop context.Context) context.Context {
+	g.mu.Lock()
+	work := g.workCtx
+	g.mu.Unlock()
+	if work != nil {
+		return work
+	}
+	return stop
 }
 
 func (g *jobGroup) start(ctx context.Context, name string, fn func(context.Context) error) {
@@ -534,6 +790,7 @@ func (g *jobGroup) start(ctx context.Context, name string, fn func(context.Conte
 	}
 	g.active++
 	g.mu.Unlock()
+	workCtx := g.jobContext(ctx)
 
 	go func() {
 		defer func() {
@@ -550,12 +807,12 @@ func (g *jobGroup) start(ctx context.Context, name string, fn func(context.Conte
 		g.mu.Lock()
 		g.running[name] = true
 		g.mu.Unlock()
-		_ = fn(ctx)
+		_ = fn(workCtx)
 	}()
 }
 
 func (g *jobGroup) startEvery(ctx context.Context, name string, interval time.Duration, log *slog.Logger, fn func(context.Context) error) {
-	g.start(ctx, name, func(ctx context.Context) error {
+	g.start(ctx, name, func(context.Context) error {
 		everyTracked(g, ctx, name, interval, log, fn)
 		return nil
 	})
@@ -564,11 +821,12 @@ func (g *jobGroup) startEvery(ctx context.Context, name string, interval time.Du
 func everyTracked(g *jobGroup, ctx context.Context, name string, interval time.Duration, log *slog.Logger, fn func(context.Context) error) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	workCtx := g.jobContext(ctx)
 	for {
 		g.begin(name)
-		err := fn(ctx)
+		err := fn(workCtx)
 		g.end(name)
-		if err != nil && ctx.Err() == nil {
+		if err != nil && ctx.Err() == nil && workCtx.Err() == nil {
 			log.Error("job failed", "err", err)
 		}
 		select {
@@ -591,18 +849,20 @@ func (g *jobGroup) end(name string) {
 	g.mu.Unlock()
 }
 
-func (g *jobGroup) wait(timeout time.Duration, log *slog.Logger) {
+// wait blocks until all jobs finish or the timeout expires. It reports whether
+// every job finished within the timeout.
+func (g *jobGroup) wait(timeout time.Duration, log *slog.Logger) bool {
 	g.mu.Lock()
 	done := g.done
 	g.mu.Unlock()
 	if done == nil {
-		return
+		return true
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case <-done:
-		return
+		return true
 	case <-timer.C:
 		g.mu.Lock()
 		names := make([]string, 0, len(g.running))
@@ -612,6 +872,7 @@ func (g *jobGroup) wait(timeout time.Duration, log *slog.Logger) {
 		sort.Strings(names)
 		g.mu.Unlock()
 		log.Error("shutdown deadline reached with jobs still running", "running_jobs", strings.Join(names, ","))
+		return false
 	}
 }
 

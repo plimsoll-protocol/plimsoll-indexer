@@ -34,7 +34,9 @@ type Replayer struct {
 	ContractIDs []string
 	// Events selects the event types to apply.
 	Events soroban.EventFilter
-	Log    *slog.Logger
+	// BatchSize is the maximum number of events requested per RPC page.
+	BatchSize int
+	Log       *slog.Logger
 }
 
 // Run re-ingests [from, to] once and returns what it processed. In a dry run it
@@ -64,7 +66,7 @@ func (r *Replayer) Run(ctx context.Context, from, to uint32, dryRun bool) (store
 				EventType:   protocol.EventTypeSet{protocol.EventTypeContract: nil},
 				ContractIDs: r.ContractIDs,
 			}},
-			Pagination: &protocol.PaginationOptions{Limit: pageLimit},
+			Pagination: &protocol.PaginationOptions{Limit: uint(batchSizeOrDefault(r.BatchSize))},
 		}
 		if cursor == "" {
 			req.StartLedger = from
@@ -100,7 +102,8 @@ func (r *Replayer) Run(ctx context.Context, from, to uint32, dryRun bool) (store
 			}
 			ev, err := r.Events.Decode(e)
 			if err != nil {
-				return total, err
+				page = append(page, soroban.NewFailedEvent(e, err))
+				continue
 			}
 			if ev != nil {
 				page = append(page, ev)
@@ -134,7 +137,7 @@ func (r *Replayer) Run(ctx context.Context, from, to uint32, dryRun bool) (store
 		}
 
 		next := resp.Cursor
-		if pastEnd || len(resp.Events) < pageLimit || next == "" || next == cursor {
+		if pastEnd || len(resp.Events) < batchSizeOrDefault(r.BatchSize) || next == "" || next == cursor {
 			break
 		}
 		cursor = next

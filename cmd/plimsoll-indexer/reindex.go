@@ -49,7 +49,7 @@ func runReindexCommand(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	db, err := store.Open(ctx, cfg.DatabaseURL)
+	db, err := store.OpenWithConfig(ctx, cfg.DatabaseURL, cfg.DatabasePassword, storeTimeouts(cfg))
 	if err != nil {
 		log.Error("reindex: open store", "err", err)
 		return 1
@@ -99,6 +99,7 @@ func runReindexCommand(args []string) int {
 		ContractIDs: []string{cfg.CoverageLedgerID, cfg.ReporterRegistryID},
 		StartLedger: from,
 		Events:      cfg.EventFilter,
+		BatchSize:   cfg.IngestBatchSize,
 		Log:         log.With("job", "reindex"),
 	}
 	// Report every 1 000 ledgers the scan crosses, starting at the first

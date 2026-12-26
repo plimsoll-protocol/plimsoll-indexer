@@ -75,3 +75,48 @@ func TestJobGroupDeadlineReportsRunningJob(t *testing.T) {
 	close(release)
 	jobs.wait(time.Second, log)
 }
+
+// During graceful shutdown, running work keeps its live context after the stop
+// context is cancelled so an in-flight transaction can finish.
+func TestJobGroupLetsInFlightWorkFinishAfterStop(t *testing.T) {
+	stopCtx, cancelStop := context.WithCancel(context.Background())
+	workCtx, cancelWork := context.WithCancel(context.Background())
+	defer cancelWork()
+	jobs := &jobGroup{workCtx: workCtx}
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var sawCancelled bool
+
+	jobs.startEvery(stopCtx, "poster", time.Hour, log, func(ctx context.Context) error {
+		close(started)
+		<-release
+		sawCancelled = ctx.Err() != nil
+		return nil
+	})
+	<-started
+	cancelStop()
+
+	waited := make(chan bool)
+	go func() { waited <- jobs.wait(time.Second, log) }()
+	select {
+	case ok := <-waited:
+		t.Fatalf("wait returned before work finished (ok=%v)", ok)
+	case <-time.After(20 * time.Millisecond):
+	}
+	if workCtx.Err() != nil {
+		t.Fatal("work context cancelled before the job finished")
+	}
+	close(release)
+	select {
+	case ok := <-waited:
+		if !ok {
+			t.Fatal("wait reported a timeout after the job finished")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("wait did not return after the job finished")
+	}
+	if sawCancelled {
+		t.Fatal("in-flight work was cancelled by SIGTERM")
+	}
+}

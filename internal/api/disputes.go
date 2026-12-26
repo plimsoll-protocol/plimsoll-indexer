@@ -38,28 +38,27 @@ func (s *Server) disputes(w http.ResponseWriter, r *http.Request) {
 	if f.Status, ok = parseDisputeStatus(w, r); !ok {
 		return
 	}
-	limit, ok := parseLimit(w, r)
+	page, ok := parsePageRequest(w, r)
 	if !ok {
 		return
 	}
-	offset, ok := parseOffset(w, r)
-	if !ok {
-		return
-	}
-	list, err := s.Store.ListDisputes(r.Context(), f, limit+1, offset)
+	list, err := s.Store.ListDisputes(r.Context(), f, page.Limit+1, page.Offset)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	body := map[string]any{}
-	if len(list) > limit {
-		list = list[:limit]
-		body["next_offset"] = offset + limit
+	var next *int
+	if len(list) > page.Limit {
+		list = list[:page.Limit]
+		n := page.Offset + page.Limit
+		next = &n
 	}
 	out := make([]listedDispute, 0, len(list))
 	for _, d := range list {
 		out = append(out, listedDispute{SAC: d.SAC, Dispute: d})
 	}
 	body["disputes"] = out
+	setNextPage(body, page, next)
 	writeJSON(w, http.StatusOK, body)
 }

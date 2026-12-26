@@ -1,6 +1,7 @@
 package soroban
 
 import (
+	"math/big"
 	"strings"
 	"testing"
 
@@ -61,5 +62,44 @@ func TestDecodeDisputeRejectsMissingHold(t *testing.T) {
 	_, err := Decode(eventInfo(t, &data, sym("report_disputed"), check(t)(AddressVal(cAddr)), u64(1)))
 	if err == nil || !strings.Contains(err.Error(), "hold_until_ledger") {
 		t.Fatalf("err = %v, want the missing field named", err)
+	}
+}
+
+func TestDecodeDisputeBondEvents(t *testing.T) {
+	sac, watcher := check(t)(AddressVal(cAddr)), check(t)(AddressVal(gAddr))
+	asOf := u64(1_790_000_000)
+	amount := check(t)(I128Val(big.NewInt(250_0000000)))
+
+	lockedData := mapVal("disputer", watcher, "amount", amount)
+	got, err := Decode(eventInfo(t, &lockedData, sym(EventBondLocked), sac, asOf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked, ok := got.(BondLocked)
+	if !ok || locked.SAC != cAddr || locked.Disputer != gAddr || locked.AsOf.Unix() != 1_790_000_000 ||
+		locked.Amount.Cmp(big.NewInt(250_0000000)) != 0 || locked.Ledger != 42 {
+		t.Fatalf("bond_locked = %#v", got)
+	}
+
+	forfeited := true
+	releasedData := mapVal("disputer", watcher, "amount", amount, "forfeited",
+		xdr.ScVal{Type: xdr.ScValTypeScvBool, B: &forfeited})
+	got, err = Decode(eventInfo(t, &releasedData, sym(EventBondReleased), sac, asOf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	released, ok := got.(BondReleased)
+	if !ok || !released.Forfeited || released.Disputer != gAddr || released.Amount.Cmp(big.NewInt(250_0000000)) != 0 {
+		t.Fatalf("bond_released = %#v", got)
+	}
+
+	// forfeited is optional so a release-only layout still decodes.
+	plain := mapVal("disputer", watcher, "amount", amount)
+	got, err = Decode(eventInfo(t, &plain, sym(EventBondReleased), sac, asOf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if released, ok := got.(BondReleased); !ok || released.Forfeited {
+		t.Fatalf("bond_released without forfeited = %#v", got)
 	}
 }

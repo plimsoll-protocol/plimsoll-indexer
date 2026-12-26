@@ -1,6 +1,9 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+	"strings"
+)
 
 // route is one endpoint: where it is served and how it is documented.
 //
@@ -17,6 +20,8 @@ type route struct {
 	// document is generated.
 	Doc    string
 	Handle func(*Server, http.ResponseWriter, *http.Request)
+	// Premium routes require X-Api-Key when API_KEY_AUTH_ENABLED is set.
+	Premium bool
 	// ServedBy names the registered route whose handler also answers this one.
 	// Such an entry is documented but not registered itself.
 	ServedBy string
@@ -24,7 +29,7 @@ type route struct {
 
 // routes returns the API's endpoints in the order they are documented.
 func routes() []route {
-	return []route{
+	routes := []route{
 		{
 			Method:  "GET",
 			Pattern: "/livez",
@@ -205,6 +210,21 @@ responses:
 		},
 		{
 			Method:  "GET",
+			Pattern: "/openapi.json",
+			Handle:  (*Server).openAPIJSON,
+			Doc: `
+summary: Get OpenAPI 3.1 specification as JSON
+operationId: getOpenAPISpecJSON
+responses:
+  '200':
+    description: OpenAPI specification document in JSON
+    content:
+      application/json:
+        schema:
+          type: object`,
+		},
+		{
+			Method:  "GET",
 			Pattern: "/docs",
 			Handle:  (*Server).docsUI,
 			Doc: `
@@ -255,6 +275,229 @@ responses:
 		},
 		{
 			Method:  "GET",
+			Pattern: "/v1/assets/{sac}/succession",
+			Handle:  (*Server).assetSuccession,
+			Doc: `
+summary: Follow an asset's alias chain to the asset that replaced it
+description: >-
+  Follows asset_aliased registrations from the asset to the first asset with
+  no alias. The contract itself follows one alias, so contract_resolves_to is
+  the asset coverage() reads for this one on chain; canonical is where the
+  whole chain ends. A chain that loops back on itself, or is longer than
+  max_hops, has no canonical asset. predecessors lists the assets that name
+  this one as their successor, newest first.
+operationId: getAssetSuccession
+parameters:
+  - $ref: '#/components/parameters/SAC'
+  - name: max_hops
+    in: query
+    required: false
+    description: Most aliases to follow (1-64)
+    schema:
+      type: integer
+      minimum: 1
+      maximum: 64
+      default: 16
+responses:
+  '200':
+    description: The asset's succession chain
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/Succession'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    $ref: '#/components/responses/AssetNotFound'
+  '501':
+    description: The configured store does not index asset succession
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/assets/frozen",
+			Handle:  (*Server).frozenAssets,
+			Doc: `
+summary: List assets currently frozen on chain
+description: >-
+  Assets the coverage ledger refuses new reports for (asset_frozen without a
+  later asset_unfrozen), most recently frozen first. successor is the asset's
+  registered alias, if any. X-Total-Count is the number of frozen assets.
+operationId: listFrozenAssets
+parameters:
+  - $ref: '#/components/parameters/Limit'
+  - name: offset
+    in: query
+    required: false
+    description: Number of rows to skip
+    schema:
+      type: integer
+      minimum: 0
+      default: 0
+responses:
+  '200':
+    description: One page of frozen assets
+    headers:
+      X-Total-Count:
+        description: Number of frozen assets
+        schema:
+          type: integer
+    content:
+      application/json:
+        schema:
+          type: object
+          properties:
+            frozen_assets:
+              type: array
+              items:
+                $ref: '#/components/schemas/FrozenAsset'
+            next_offset:
+              type: integer
+              description: Offset of the next page; absent on the last page
+          required:
+            - frozen_assets
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '501':
+    description: The configured store does not index asset freezes
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/assets/{sac}/tags",
+			Handle:  (*Server).assetTags,
+			Doc: `
+summary: Get an asset's on-chain tags
+operationId: getAssetTags
+parameters:
+  - $ref: '#/components/parameters/SAC'
+responses:
+  '200':
+    description: The asset's current tags in name order; empty when it has none
+    content:
+      application/json:
+        schema:
+          type: object
+          properties:
+            sac:
+              type: string
+            tags:
+              type: array
+              items:
+                type: string
+          required:
+            - sac
+            - tags
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    $ref: '#/components/responses/AssetNotFound'
+  '501':
+    description: The configured store does not index asset tags
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/tags",
+			Handle:  (*Server).listTags,
+			Doc: `
+summary: List the asset tags in use
+description: Every tag at least one asset carries, most used first.
+operationId: listTags
+responses:
+  '200':
+    description: Tags and their asset counts
+    content:
+      application/json:
+        schema:
+          type: object
+          properties:
+            tags:
+              type: array
+              items:
+                $ref: '#/components/schemas/TagCount'
+          required:
+            - tags
+  '501':
+    description: The configured store does not index asset tags
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/tags/{tag}/assets",
+			Handle:  (*Server).tagAssets,
+			Doc: `
+summary: List the assets carrying a tag
+description: >-
+  Assets whose current on-chain tag set includes the tag, by asset code. Tags
+  are case-sensitive Soroban symbols. X-Total-Count is the number of assets
+  carrying the tag.
+operationId: listAssetsByTag
+parameters:
+  - name: tag
+    in: path
+    required: true
+    schema:
+      type: string
+      pattern: '^[A-Za-z0-9_]{1,32}$'
+      example: stablecoin
+  - $ref: '#/components/parameters/Limit'
+  - name: offset
+    in: query
+    required: false
+    description: Number of rows to skip
+    schema:
+      type: integer
+      minimum: 0
+      default: 0
+responses:
+  '200':
+    description: One page of tagged assets
+    headers:
+      X-Total-Count:
+        description: Number of assets carrying the tag
+        schema:
+          type: integer
+    content:
+      application/json:
+        schema:
+          type: object
+          properties:
+            tag:
+              type: string
+            assets:
+              type: array
+              items:
+                $ref: '#/components/schemas/TaggedAsset'
+            next_offset:
+              type: integer
+              description: Offset of the next page; absent on the last page
+          required:
+            - tag
+            - assets
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '501':
+    description: The configured store does not index asset tags
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
 			Pattern: "/v1/assets",
 			Handle:  (*Server).listAssets,
 			Doc: `
@@ -284,6 +527,14 @@ parameters:
     description: Opaque cursor returned as next_cursor by a previous page
     schema:
       type: string
+  - name: offset
+    in: query
+    required: false
+    description: Number of assets to skip; do not combine with cursor
+    schema:
+      type: integer
+      minimum: 0
+      default: 0
 responses:
   '200':
     description: List of tracked assets
@@ -299,6 +550,9 @@ responses:
             next_cursor:
               type: string
               description: Opaque cursor for the next page, present only when another page exists
+            next_offset:
+              type: integer
+              description: Offset of the next page, present only when an offset page has another page
           required:
             - assets
   '400':
@@ -393,11 +647,17 @@ parameters:
   - name: offset
     in: query
     required: false
-    description: Number of matching assets to skip
+    description: Number of matching assets to skip; do not combine with cursor
     schema:
       type: integer
       minimum: 0
       default: 0
+  - name: cursor
+    in: query
+    required: false
+    description: Opaque cursor returned as next_cursor by a previous page
+    schema:
+      type: string
 responses:
   '200':
     description: Covered assets
@@ -413,6 +673,9 @@ responses:
             next_offset:
               type: integer
               description: Present when another page exists; pass it as offset.
+            next_cursor:
+              type: string
+              description: Opaque cursor for the next page, present when another page exists
           required:
             - assets
   '400':
@@ -426,6 +689,7 @@ responses:
 			Method:  "POST",
 			Pattern: "/v1/assets/batch",
 			Handle:  (*Server).batchAssets,
+			Premium: true,
 			Doc: `
 summary: Get several assets in one request
 description: >
@@ -433,6 +697,8 @@ description: >
   request order. Addresses that are not listed are returned in not_listed
   instead of failing the request, and repeated addresses are answered once.
 operationId: batchGetAssets
+security:
+  - ApiKeyAuth: []
 parameters:
   - name: min_tier
     in: query
@@ -475,15 +741,20 @@ responses:
     content:
       application/json:
         schema:
-          $ref: '#/components/schemas/ErrorResponse'`,
+          $ref: '#/components/schemas/ErrorResponse'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'`,
 		},
 		{
 			Method:  "POST",
 			Pattern: "/v1/assets/batch-covered",
 			Handle:  (*Server).batchCoverage,
+			Premium: true,
 			Doc: `
 summary: Get coverage status for multiple assets
 operationId: batchAssetCoverage
+security:
+  - ApiKeyAuth: []
 requestBody:
   required: true
   content:
@@ -521,7 +792,9 @@ responses:
     content:
       application/json:
         schema:
-          $ref: '#/components/schemas/ErrorResponse'`,
+          $ref: '#/components/schemas/ErrorResponse'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'`,
 		},
 		{
 			Method:  "GET",
@@ -693,11 +966,42 @@ responses:
 		},
 		{
 			Method:  "GET",
+			Pattern: "/v1/assets/{sac}/tier-history",
+			Handle:  (*Server).tierHistory,
+			Doc: `
+summary: Coverage tier changes over time for an asset
+description: >-
+  Reports each instant the effective coverage tier changed, oldest first.
+  The tier at an instant is the tier of the best report posted at or before
+  it, using the same latest-per-tier and as_of rules as coverage(); only a
+  change of tier creates an entry, so a newer report at the same tier does
+  not.
+operationId: getAssetTierHistory
+parameters:
+  - $ref: '#/components/parameters/SAC'
+  - $ref: '#/components/parameters/MinTier'
+responses:
+  '200':
+    description: Coverage tier transitions, oldest first
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/TierHistory'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    $ref: '#/components/responses/AssetNotFound'`,
+		},
+		{
+			Method:  "GET",
 			Pattern: "/v1/assets/{sac}/reports/export.csv",
 			Handle:  (*Server).reportExport,
+			Premium: true,
 			Doc: `
 summary: Export complete reserve report history for an asset
 operationId: exportReportHistory
+security:
+  - ApiKeyAuth: []
 parameters:
   - $ref: '#/components/parameters/SAC'
   - name: from
@@ -735,6 +1039,8 @@ responses:
       application/json:
         schema:
           $ref: '#/components/schemas/ErrorResponse'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'
   '404':
     description: Asset not found
     content:
@@ -940,11 +1246,17 @@ parameters:
   - name: offset
     in: query
     required: false
-    description: Number of disputes to skip
+    description: Number of disputes to skip; do not combine with cursor
     schema:
       type: integer
       minimum: 0
       default: 0
+  - name: cursor
+    in: query
+    required: false
+    description: Opaque cursor returned as next_cursor by a previous page
+    schema:
+      type: string
 responses:
   '200':
     description: Matching disputes
@@ -967,6 +1279,9 @@ responses:
             next_offset:
               type: integer
               description: Present when another page exists; pass it as offset.
+            next_cursor:
+              type: string
+              description: Opaque cursor for the next page, present when another page exists
           required:
             - disputes
   '400':
@@ -1010,11 +1325,17 @@ parameters:
   - name: offset
     in: query
     required: false
-    description: Number of disputes to skip
+    description: Number of disputes to skip; do not combine with cursor
     schema:
       type: integer
       minimum: 0
       default: 0
+  - name: cursor
+    in: query
+    required: false
+    description: Opaque cursor returned as next_cursor by a previous page
+    schema:
+      type: string
 responses:
   '200':
     description: Disputes for the asset
@@ -1030,6 +1351,9 @@ responses:
             next_offset:
               type: integer
               description: Present when another page exists; pass it as offset.
+            next_cursor:
+              type: string
+              description: Opaque cursor for the next page, present when another page exists
           required:
             - disputes
   '400':
@@ -1049,6 +1373,7 @@ responses:
 			Method:  "GET",
 			Pattern: "/v1/assets/{sac}/tier-breakdown",
 			Handle:  (*Server).tierBreakdown,
+			Premium: true,
 			Doc: `
 summary: Get each reporter's contribution to each tier of an asset's reserve evidence
 description: >
@@ -1061,6 +1386,8 @@ description: >
   address; revoked reporters are included with registered false. diversity is
   the asset's concentration metric, recomputed with every report.
 operationId: getTierBreakdown
+security:
+  - ApiKeyAuth: []
 parameters:
   - $ref: '#/components/parameters/SAC'
   - $ref: '#/components/parameters/MinTier'
@@ -1073,6 +1400,35 @@ responses:
           $ref: '#/components/schemas/TierBreakdown'
   '400':
     $ref: '#/components/responses/InvalidRequest'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'
+  '404':
+    $ref: '#/components/responses/AssetNotFound'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/assets/{sac}/reporters/diversity",
+			Handle:  (*Server).reporterDiversity,
+			Doc: `
+summary: Get reporter concentration metrics for an asset
+description: >
+  Returns how concentrated the asset's reserve evidence is: the distinct
+  reporters and tiers behind its reports, the Herfindahl-Hirschman index of
+  report counts in basis points (10000 for a single reporter, 10000/n for n
+  equal reporters), the top reporter and their share, and when the figures
+  were computed. An asset with no reports returns zero counts and figures.
+operationId: getReporterDiversity
+parameters:
+  - $ref: '#/components/parameters/SAC'
+responses:
+  '200':
+    description: Reporter concentration metrics
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ReporterDiversity'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
   '404':
     $ref: '#/components/responses/AssetNotFound'`,
 		},
@@ -1080,6 +1436,7 @@ responses:
 			Method:  "GET",
 			Pattern: "/v1/assets/{sac}/credibility-weights",
 			Handle:  (*Server).credibilityWeights,
+			Premium: true,
 			Doc: `
 summary: Get each reporter's share of the stake behind an asset's reports
 description: >
@@ -1090,6 +1447,8 @@ description: >
   left out of total_stake. Informational: the contract's coverage figure is not
   weighted by stake.
 operationId: getCredibilityWeights
+security:
+  - ApiKeyAuth: []
 parameters:
   - $ref: '#/components/parameters/SAC'
   - $ref: '#/components/parameters/MinTier'
@@ -1102,6 +1461,8 @@ responses:
           $ref: '#/components/schemas/CredibilityWeights'
   '400':
     $ref: '#/components/responses/InvalidRequest'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'
   '404':
     $ref: '#/components/responses/AssetNotFound'`,
 		},
@@ -1137,9 +1498,12 @@ responses:
 			Method:  "GET",
 			Pattern: "/v1/assets/{sac}/vault",
 			Handle:  (*Server).getAssetVault,
+			Premium: true,
 			Doc: `
 summary: Get indexed vault metadata for an asset
 operationId: getAssetVault
+security:
+  - ApiKeyAuth: []
 parameters:
   - $ref: '#/components/parameters/SAC'
 responses:
@@ -1155,6 +1519,8 @@ responses:
       application/json:
         schema:
           $ref: '#/components/schemas/ErrorResponse'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'
   '404':
     description: No vault indexed for the asset
     content:
@@ -1166,9 +1532,12 @@ responses:
 			Method:  "GET",
 			Pattern: "/v1/assets/{sac}/audit",
 			Handle:  (*Server).auditHistory,
+			Premium: true,
 			Doc: `
 summary: Get the coverage audit trail for an asset
 operationId: getAssetAudit
+security:
+  - ApiKeyAuth: []
 description: >-
   Returns indexed asset listing, supply-posted, and report-posted events
   ordered by ledger and event ID ascending. Retractions, disputes,
@@ -1212,6 +1581,8 @@ responses:
       application/json:
         schema:
           $ref: '#/components/schemas/ErrorResponse'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'
   '404':
     description: Asset not found
     content:
@@ -1253,6 +1624,14 @@ parameters:
     description: Opaque cursor returned as next_cursor by a previous page
     schema:
       type: string
+  - name: offset
+    in: query
+    required: false
+    description: Number of issuers to skip; do not combine with cursor
+    schema:
+      type: integer
+      minimum: 0
+      default: 0
 responses:
   '200':
     description: List of indexed issuers
@@ -1268,6 +1647,9 @@ responses:
             next_cursor:
               type: string
               description: Opaque cursor for the next page, present only when another page exists
+            next_offset:
+              type: integer
+              description: Offset of the next page, present only when an offset page has another page
           required:
             - issuers
   '400':
@@ -1383,11 +1765,17 @@ parameters:
   - name: offset
     in: query
     required: false
-    description: Number of reporters to skip
+    description: Number of reporters to skip; do not combine with cursor
     schema:
       type: integer
       minimum: 0
       default: 0
+  - name: cursor
+    in: query
+    required: false
+    description: Opaque cursor returned as next_cursor by a previous page
+    schema:
+      type: string
 responses:
   '200':
     description: List of registered reporters
@@ -1403,6 +1791,9 @@ responses:
             next_offset:
               type: integer
               description: Present when another page exists; pass it as offset.
+            next_cursor:
+              type: string
+              description: Opaque cursor for the next page, present when another page exists
           required:
             - reporters
   '400':
@@ -1443,15 +1834,13 @@ responses:
 			Method:  "GET",
 			Pattern: "/v1/stats",
 			Handle:  (*Server).stats,
+			Premium: true,
 			Doc: `
-summary: Aggregate indexer statistics
-description: >-
-  Counts across the indexed set. The response is cached in memory for up
-  to 60 seconds, so values may lag the database by that much.
+summary: Global protocol statistics (total assets, reporters, reports)
 operationId: getStats
 responses:
   '200':
-    description: Aggregate statistics
+    description: Global protocol statistics
     content:
       application/json:
         schema:
@@ -1462,6 +1851,160 @@ responses:
       application/json:
         schema:
           $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/reporters/banned",
+			Handle:  (*Server).bannedReporters,
+			Doc: `
+summary: List permanently banned reporter addresses
+description: Newest ban first. X-Total-Count is the number of banned addresses.
+operationId: listBannedReporters
+parameters:
+  - $ref: '#/components/parameters/Limit'
+  - $ref: '#/components/parameters/Offset'
+  - name: cursor
+    in: query
+    required: false
+    description: Opaque cursor returned as next_cursor by a previous page
+    schema:
+      type: string
+responses:
+  '200':
+    description: One page of banned reporters
+    headers:
+      X-Total-Count:
+        description: Number of banned addresses
+        schema:
+          type: integer
+    content:
+      application/json:
+        schema:
+          type: object
+          properties:
+            banned_reporters:
+              type: array
+              items:
+                $ref: '#/components/schemas/BannedReporter'
+            next_offset:
+              type: integer
+              description: Offset of the next page; absent on the last page
+            next_cursor:
+              type: string
+              description: Opaque cursor for the next page; absent on the last page
+          required:
+            - banned_reporters
+  '400':
+    $ref: '#/components/responses/InvalidRequest'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/reporters/{address}/delegation",
+			Handle:  (*Server).reporterDelegation,
+			Doc: `
+summary: Delegation relationships of a reporter address
+description: >-
+  The delegate the address appointed to post on its behalf, the reporters that
+  currently delegate to it, and its appointment history newest first.
+operationId: getReporterDelegation
+parameters:
+  - name: address
+    in: path
+    required: true
+    description: Stellar account (G...) or contract (C...) address
+    schema:
+      type: string
+      pattern: '^[GC][A-Z2-7]{55}$'
+  - $ref: '#/components/parameters/Limit'
+responses:
+  '200':
+    description: Delegation relationships; empty for an address with none
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ReporterDelegation'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/admin/materialized-views",
+			Handle:  (*Server).listMaterializedViews,
+			Doc: `
+summary: List materialized views and their last manual rebuild
+operationId: listMaterializedViews
+security:
+  - WebhookAdminAuth: []
+responses:
+  '200':
+    description: Materialized views in the indexer schema
+    content:
+      application/json:
+        schema:
+          type: object
+          properties:
+            materialized_views:
+              type: array
+              items:
+                $ref: '#/components/schemas/MaterializedView'
+          required:
+            - materialized_views
+  '401':
+    $ref: '#/components/responses/Unauthorized'
+  '503':
+    $ref: '#/components/responses/OpsNotConfigured'`,
+		},
+		{
+			Method:  "POST",
+			Pattern: "/v1/admin/materialized-views/{name}/refresh",
+			Handle:  (*Server).refreshMaterializedView,
+			Doc: `
+summary: Rebuild a materialized view now
+description: >-
+  For operators who changed the rows a view summarises outside ingestion.
+  With concurrently=true the view stays readable during the rebuild; this
+  needs a unique index on the view.
+operationId: refreshMaterializedView
+security:
+  - WebhookAdminAuth: []
+parameters:
+  - name: name
+    in: path
+    required: true
+    schema:
+      type: string
+      example: latest_coverage
+  - name: concurrently
+    in: query
+    required: false
+    schema:
+      type: boolean
+      default: false
+responses:
+  '200':
+    description: The view was rebuilt
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ViewRefresh'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '401':
+    $ref: '#/components/responses/Unauthorized'
+  '404':
+    description: No materialized view with that name
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'
+  '409':
+    description: A rebuild of this view is already running
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'
+  '503':
+    $ref: '#/components/responses/OpsNotConfigured'`,
 		},
 		{
 			Method:  "GET",
@@ -1497,6 +2040,81 @@ responses:
 		},
 		{
 			Method:  "GET",
+			Pattern: "/v1/reporters/{address}/reports/latest",
+			Handle:  (*Server).latestReporterReport,
+			Doc: `
+summary: Get most recent report by reporter
+operationId: latestReporterReport
+parameters:
+  - $ref: '#/components/parameters/ReporterAddress'
+responses:
+  '200':
+    description: Most recent reserve report by the reporter
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/Report'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    description: Reporter not found or no reports
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/assets/{sac}/reports/count",
+			Handle:  (*Server).assetReportCount,
+			Doc: `
+summary: Get report count without full list
+operationId: assetReportCount
+parameters:
+  - $ref: '#/components/parameters/SAC'
+responses:
+  '200':
+    description: Total report count for the asset
+    content:
+      application/json:
+        schema:
+          type: object
+          properties:
+            count:
+              type: integer
+              format: int64
+              minimum: 0
+          required: [count]
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    $ref: '#/components/responses/AssetNotFound'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/assets/{sac}/supply/history",
+			Handle:  (*Server).assetSupplyHistory,
+			Doc: `
+summary: Get historical circulating supply data
+operationId: assetSupplyHistory
+parameters:
+  - $ref: '#/components/parameters/SAC'
+responses:
+  '200':
+    description: Historical supply data
+    content:
+      application/json:
+        schema:
+          type: array
+          items:
+            $ref: '#/components/schemas/Supply'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    $ref: '#/components/responses/AssetNotFound'`,
+		},
+		{
+			Method:  "GET",
 			Pattern: "/v1/reporters/{address}/stake-lock",
 			Handle:  (*Server).stakeLock,
 			Doc: `
@@ -1521,6 +2139,103 @@ responses:
     $ref: '#/components/responses/InvalidRequest'
   '404':
     description: No reporter with this address is indexed
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/reporters/{address}/contributions",
+			Handle:  (*Server).reporterContributions,
+			Doc: `
+summary: Get per-asset coverage share list for a reporter
+operationId: reporterContributions
+description: >
+  Lists every asset where this reporter has posted a reserve report, along with
+  their per-asset coverage share (bps) and tier. This is useful for
+  credentialing/whitelisting a reporter's coverage across the protocol.
+parameters:
+  - $ref: '#/components/parameters/ReporterAddress'
+  - name: min_tier
+    in: query
+    required: false
+    description: Minimum tier level to include (1=transcribed, 2=issuer_signed, 3=auditor_signed)
+    schema:
+      type: integer
+      enum: [1, 2, 3]
+      default: 1
+  - name: min_bps
+    in: query
+    required: false
+    description: Minimum coverage in basis points to include
+    schema:
+      type: integer
+      minimum: 0
+      maximum: 4294967295
+      default: 0
+  - name: limit
+    in: query
+    required: false
+    description: Maximum number of assets to return (1-1000)
+    schema:
+      type: integer
+      minimum: 1
+      maximum: 1000
+      default: 100
+  - name: offset
+    in: query
+    required: false
+    description: Number of assets to skip
+    schema:
+      type: integer
+      minimum: 0
+      default: 0
+responses:
+  '200':
+    description: Per-asset coverage share list for the reporter
+    content:
+      application/json:
+        schema:
+          type: object
+          properties:
+            contributions:
+              type: array
+              items:
+                type: object
+                properties:
+                  sac:
+                    type: string
+                    description: Asset contract address
+                  code:
+                    type: string
+                    description: Asset code
+                  issuer:
+                    type: string
+                    description: Asset issuer address
+                  tier:
+                    type: integer
+                    description: Report tier (1=transcribed, 2=issuer_signed, 3=auditor_signed)
+                  bps:
+                    type: integer
+                    description: Coverage in basis points (null when nothing is owed)
+                  as_of:
+                    type: string
+                    format: date-time
+                    description: Report as_of timestamp
+                  reporter:
+                    type: string
+                    description: Reporter address
+                  doc_uri:
+                    type: string
+                    description: Report document URI
+                required: [sac, tier, bps, as_of, reporter]
+            total_assets:
+              type: integer
+              description: Total number of assets the reporter has reports for
+          required: [contributions]
+  '400':
+    description: Invalid request parameter
     content:
       application/json:
         schema:
@@ -1704,6 +2419,75 @@ responses:
 		},
 		{
 			Method:  "GET",
+			Pattern: "/v1/admin/audit-trail",
+			Handle:  (*Server).auditTrail,
+			Doc: `
+summary: List the audit trail of data mutations
+description: >
+  Requires Authorization: Bearer <WEBHOOK_ADMIN_TOKEN>. Returns store audit
+  entries newest first, optionally filtered by actor, action, entity_type and
+  entity_id, with cursor pagination via after.
+operationId: listAuditTrail
+security:
+  - WebhookAdminAuth: []
+parameters:
+  - name: actor
+    in: query
+    schema:
+      type: string
+  - name: action
+    in: query
+    schema:
+      type: string
+  - name: entity_type
+    in: query
+    schema:
+      type: string
+  - name: entity_id
+    in: query
+    schema:
+      type: string
+  - name: after
+    in: query
+    description: Return entries older than this audit entry id.
+    schema:
+      type: integer
+  - name: limit
+    in: query
+    schema:
+      type: integer
+      default: 100
+      minimum: 1
+      maximum: 1000
+responses:
+  '200':
+    description: Audit trail entries
+    content:
+      application/json:
+        schema:
+          type: object
+          properties:
+            entries:
+              type: array
+              items:
+                $ref: '#/components/schemas/AuditTrailEntry'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '401':
+    description: Missing or invalid admin token
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'
+  '503':
+    description: Audit trail is not configured
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
 			Pattern: "/v1/contracts/{contract}/versions",
 			Handle:  (*Server).contractVersions,
 			Doc: `
@@ -1740,9 +2524,12 @@ responses:
 			Method:  "GET",
 			Pattern: "/v1/events",
 			Handle:  (*Server).events,
+			Premium: true,
 			Doc: `
 summary: Stream ingested contract events as server-sent events
 operationId: streamEvents
+security:
+  - ApiKeyAuth: []
 description: |
   Emits asset_listed, supply_posted and reserve_posted frames as
   they commit during ingestion, so a client does not have to poll. Each
@@ -1768,6 +2555,8 @@ responses:
       text/event-stream:
         schema:
           type: string
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'
   '503':
     description: Streaming is not configured, or the subscriber cap is reached
     content:
@@ -2074,9 +2863,11 @@ summary: Register a coverage-threshold webhook
 description: >-
   Requires Authorization: Bearer <WEBHOOK_ADMIN_TOKEN>. When the
   asset's coverage falls below min_bps, using reports of at least
-  min_tier, the indexer POSTs JSON to url with
+  min_tier,   the indexer POSTs JSON to url with
   X-Plimsoll-Signature: sha256=<hex HMAC-SHA256 of the body keyed with
-  WEBHOOK_SIGNING_SECRET> and X-Plimsoll-Delivery: <delivery id>.
+  WEBHOOK_SIGNING_SECRET>, X-Plimsoll-Signature-256, X-Plimsoll-Timestamp
+  and X-Plimsoll-Signature-V1 (HMAC over <timestamp>.<body>) and
+  X-Plimsoll-Delivery: <delivery id>.
   One alert is sent per crossing, re-armed when coverage recovers;
   failed deliveries are retried with exponential backoff, at most five
   attempts in total.
@@ -2159,5 +2950,173 @@ responses:
         schema:
           $ref: '#/components/schemas/ErrorResponse'`,
 		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/assets/{sac}/floor",
+			Handle:  (*Server).floor,
+			Doc: `
+summary: Get the coverage floor configured for an asset
+description: >
+  The minimum coverage the asset's policy requires of it, in basis points.
+  It comes from the asset groups the coverage ledger has put the asset in:
+  each active group carries a min_coverage_bps, an asset in several groups has
+  to satisfy all of them, so floor_bps is the strictest of them and groups
+  lists the ones it came from. floor_bps is null when no active group names the
+  asset, which is the case for most assets; a removed group requires nothing of
+  its former members and is left out. coverage_bps is the asset's current
+  coverage for comparison, and meets_floor is null when either figure is
+  unknown rather than guessing.
+operationId: getAssetCoverageFloor
+parameters:
+  - $ref: '#/components/parameters/SAC'
+responses:
+  '200':
+    description: The asset's configured coverage floor
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/CoverageFloor'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    $ref: '#/components/responses/AssetNotFound'
+  '501':
+    description: The configured store does not index asset groups
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/assets/{sac}/surplus",
+			Handle:  (*Server).surplus,
+			Doc: `
+summary: Get an asset's excess coverage over its configured floor
+description: >
+  Each row is a point at which the asset's coverage stood above the floor its
+  active groups require of it, newest first. Captured when the supply snapshot
+  or reserve report that produced it was indexed, not computed on read: the
+  next supply post replaces the figures behind a surplus, so only a capture can
+  answer when and by how much. surplus_bps is coverage_bps minus floor_bps and
+  surplus_amount the reserves beyond what the floor requires, in the asset's
+  own units. group_id is the group whose policy set the binding floor. An
+  asset in no active group, or never above its floor, has no rows.
+operationId: getAssetSurplus
+parameters:
+  - $ref: '#/components/parameters/SAC'
+  - $ref: '#/components/parameters/Limit'
+responses:
+  '200':
+    description: The asset's captured excess coverage
+    content:
+      application/json:
+        schema:
+          type: object
+          properties:
+            sac:
+              type: string
+            surplus:
+              type: array
+              items:
+                $ref: '#/components/schemas/Surplus'
+          required: [sac, surplus]
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    $ref: '#/components/responses/AssetNotFound'
+  '501':
+    description: The configured store does not capture surplus
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/reporters/{address}/cadence",
+			Handle:  (*Server).cadence,
+			Doc: `
+summary: Get when a reporter's next reserve report falls due
+description: >
+  A reporter keeps an asset's coverage alive by posting a reserve figure at
+  least as often as the indexer's reporter staleness threshold; past that the
+  figure is stale and the asset stops counting as covered however large the
+  reserve is. This turns that threshold into the dates it implies: a deadline
+  per asset the reporter covers, which of them have passed, and the soonest one
+  overall. Deadlines run from each report's as_of, the figure's own date, which
+  is the timestamp the contract's freshness check measures, so a back-dated
+  figure falls due again sooner. interval_seconds, next_due_at and every
+  due_at are null when the threshold is disabled, in which case nothing is ever
+  due.
+operationId: getReporterCadence
+parameters:
+  - $ref: '#/components/parameters/ReporterAddress'
+responses:
+  '200':
+    description: The reporter's reporting deadlines
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ReporterCadence'
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    description: No reporter with this address is indexed
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'
+  '501':
+    description: The configured store does not index reporter cadence
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/health/db",
+			Handle:  (*Server).dbHealth,
+			Doc: `
+summary: Database health, latency and connection pool
+description: >
+  Runs a trivial query, bounded to two seconds, and reports how long it took
+  with the state of the connection pool. It is separate from /healthz, which
+  neither runs nor waits for it.
+operationId: getDatabaseHealth
+responses:
+  '200':
+    description: The database answered
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/DatabaseHealth'
+  '503':
+    description: >
+      The query failed or timed out. The code is db_unavailable and details
+      holds the same fields as the 200 response, with ok false.
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
 	}
+	v2Routes := make([]route, 0, len(routes))
+	for _, rt := range routes {
+		if !strings.HasPrefix(rt.Pattern, "/v1/") {
+			continue
+		}
+		v2 := rt
+		v2.Pattern = strings.Replace(rt.Pattern, "/v1/", "/v2/", 1)
+		v2.ServedBy = strings.Replace(rt.ServedBy, "/v1/", "/v2/", 1)
+		v2.Doc = strings.ReplaceAll(rt.Doc, "/v1/", "/v2/")
+		v2Routes = append(v2Routes, v2)
+	}
+	for i := range routes {
+		if strings.HasPrefix(routes[i].Pattern, "/v1/") {
+			routes[i].Doc = "\ndeprecated: true" + routes[i].Doc
+		}
+	}
+	return append(routes, v2Routes...)
 }

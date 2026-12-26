@@ -19,6 +19,7 @@ type EventBackfiller struct {
 	EventType   string
 	StartLedger uint32
 	EndLedger   uint32
+	BatchSize   int
 	Log         *slog.Logger
 }
 
@@ -33,6 +34,7 @@ func (b *EventBackfiller) Run(ctx context.Context) error {
 	cursor := ""
 	currentLedger := b.StartLedger
 	totalIngested := 0
+	limit := batchSizeOrDefault(b.BatchSize)
 
 	for {
 		req := protocol.GetEventsRequest{
@@ -40,7 +42,7 @@ func (b *EventBackfiller) Run(ctx context.Context) error {
 				EventType:   protocol.EventTypeSet{protocol.EventTypeContract: nil},
 				ContractIDs: b.ContractIDs,
 			}},
-			Pagination: &protocol.PaginationOptions{Limit: pageLimit},
+			Pagination: &protocol.PaginationOptions{Limit: uint(limit)},
 		}
 
 		if cursor != "" {
@@ -88,7 +90,7 @@ func (b *EventBackfiller) Run(ctx context.Context) error {
 			"page_latest_ledger", resp.LatestLedger,
 		)
 
-		if reachedEnd || len(resp.Events) < pageLimit {
+		if reachedEnd || len(resp.Events) < limit {
 			break
 		}
 		cursor = resp.Cursor

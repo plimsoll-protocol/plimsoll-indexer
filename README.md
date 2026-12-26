@@ -17,8 +17,8 @@ One Go binary with five jobs and an HTTP API:
 
 | Job | What it does |
 | --- | --- |
-| **Supply poster** | For every listed asset, sums Horizon's per-bucket holdings (trustlines in every auth state, claimable balances, liquidity pools, contract balances) and calls `post_supply` on the coverage ledger with the total and the SHA-256 of the breakdown. Posts when supply changes, or every `REPOST_AFTER` so freshness checks keep passing. Whether a post is due is read from the coverage ledger itself, so a stalled event ingest cannot make it repost on every tick. |
-| **Event ingester** | Reads `asset_listed`, `supply_posted`, `reserve_posted`, `reporter_set`, `reporter_metadata_updated` and `reporter_revoked` from Soroban RPC into Postgres, keeping history past RPC's ~7-day retention. |
+| **Supply poster** | For every listed asset, sums Horizon's per-bucket holdings (trustlines in every auth state, claimable balances, liquidity pools, contract balances) and calls `post_supply` on the coverage ledger with the total and the SHA-256 of the breakdown. Posts when supply changes, or every `REPOST_AFTER` so freshness checks keep passing. Whether a post is due is read from the coverage ledger itself, so a stalled event ingest cannot make it repost on every tick. With `POSTER_MAX_BATCH` above 1 the tick's snapshots are sent together through the ledger's `post_supply_many` instead of one transaction each; a refused batch falls back to individual posts, so it is safe to set against a ledger that does not have that entry point. |
+| **Event ingester** | Reads `asset_listed`, `supply_posted`, `reserve_posted`, `reporter_set`, `reporter_metadata_updated` and `reporter_revoked` from Soroban RPC into Postgres, keeping history past RPC's ~7-day retention. Asset succession (`asset_aliased`), tags (`asset_tags_updated`) and freezes (`asset_frozen`, `asset_unfrozen`) are kept as each asset's current state. |
 | **Reporter watcher** | Reads `reporter_set` and `reporter_revoked` from the registry contract on its own cursor every `REPORTER_INTERVAL` (5s, about one ledger), so a new registration appears at `/v1/reporters` immediately instead of waiting for the next ingest or reconcile pass. |
 | **State reconciler** | Reads each listed asset's `get_supply` and `get_report` back from the coverage ledger and reporter profile data from the reporter registry, storing anything newer than ingestion has. RPC serves only about seven days of events, so a longer ingestion gap cannot be repaired from events; the contracts always hold the latest figure. Recovered rows are marked `"source": "chain"` and carry no `tx_hash`. Reading is simulation, so it needs no key and runs even on an instance that cannot sign. |
 | **Storage compression** | Supply snapshots store exact signed deltas with a full checkpoint every 100 snapshots; store/API reads reconstruct the original integer amounts. Raw events retain every event ID and metadata while consecutive identical XDR payloads share one stored payload, preserving replay behavior. |
@@ -30,6 +30,9 @@ One Go binary with five jobs and an HTTP API:
 | **State reconciler** | Reads each listed asset's `get_supply` and `get_report` back from the coverage ledger and stores anything newer than ingestion has. RPC serves only about seven days of events, so a longer ingestion gap cannot be repaired from events; the contracts always hold the latest figure. Recovered rows are marked `"source": "chain"` and carry no `tx_hash`. Reading is simulation, so it needs no key and runs even on an instance that cannot sign. |
 | **stellar.toml sync** | Resolves each issuer's `home_domain`, reads its SEP-1 `stellar.toml`, and stores the matching `[[CURRENCIES]]` entry, including `attestation_of_reserve`. |
 | **Retention** | Nightly, deletes supply snapshots, reserve reports and unreferenced breakdowns older than `RETENTION_DAYS`, then vacuums the affected tables. `0` keeps everything forever. |
+| **Partitions** | Hourly, makes sure `reserve_reports` has a partition for this month and the next two. |
+| **Backup** | Copies the database to S3-compatible storage every `BACKUP_INTERVAL` and keeps the newest `BACKUP_KEEP`. Off until `BACKUP_S3_BUCKET` is set. |
+| **Anomaly summary email** | Optional. Once a day at `ANOMALY_EMAIL_SEND_AT` (UTC), emails a summary of the previous 24 hours through SendGrid or Mailgun: supply drops, coverage shortfalls, stale supply, failed reserve-document checks, disputes, freezes and dead-lettered webhooks. Each day's summary is sent once, however many instances run. |
 | **stellar.toml sync** | Resolves each issuer's `home_domain`, reads its SEP-1 `stellar.toml`, and stores the matching `[[CURRENCIES]]` entry, including `attestation_of_reserve`. Successful fetches are SHA-256 tracked per issuer; changes are logged and can be delivered to registered webhooks. |
 
 **Live API:** https://plimsoll-indexer.onrender.com/v1/assets  
@@ -185,7 +188,7 @@ progress logs to estimate the full range.
 | `GET /healthz/db` | Whether Postgres answers, how long it took (`latency_ms`) and the connection `pool`. Independent of ingest progress; `503 db_unavailable` after 2 seconds without an answer |
 | `GET /metrics` | Prometheus gauges: `plimsoll_rpc_last_seen_ledger` per RPC endpoint and `plimsoll_rpc_ledger_drift_ledgers`, the spread between them |
 | `GET /v1/network` | Contract ids, RPC and Horizon URLs |
-| `GET /v1/assets?limit=50&cursor=<opaque>&min_tier=1` | Paginated assets (default limit 50, maximum 200) with latest supply, latest report per tier, coverage and stellar.toml data. Responses include `next_cursor` while another page exists. |
+| `GET /v1/assets?limit=50&cursor=<opaque>&min_tier=1` | Paginated assets (default limit 50, maximum 200) with latest supply, latest report per tier, coverage and stellar.toml data. Accepts cursor or offset paging (`cursor` and `offset` cannot be combined); responses include `next_cursor` and, for offset pages, `next_offset` while another page exists. |
 | `GET /v1/assets/{sac}?min_tier=1` | One asset, same shape |
 | `HEAD /v1/assets/{sac}` | Status only, no response body: `200` if the asset is listed, `404` if not |
 | `GET /v1/assets/{sac}/supply?limit=100` | Supply snapshot history. Each row carries `source`: `event` for a figure decoded from a contract event, with the `tx_hash` that produced it, or `chain` for one recovered from contract state after an ingestion gap, where `tx_hash` is empty. `protocol_version` is the semver the event was written under, `null` until the deployed contracts send one. |
@@ -195,13 +198,21 @@ progress logs to estimate the full range.
 | `GET /v1/assets/{sac}/coverage/now` | The `bps`, `tier`, `as_of` and `reporter` of the live report `coverage()` selects, without the asset document. `404` when no live report exists |
 | `GET /v1/assets/{sac}/coverage?from=&to=&interval=1h&min_tier=1` | Coverage time series. Each point uses the latest supply snapshot and the best report posted at or before it, selected and rounded by the same rules as `coverage()` on-chain. `from` and `to` are RFC 3339 timestamps (default: the last 24 hours); `interval` runs from `5m` to `7d`; a request returns at most 1,000 points. |
 | `GET /v1/assets/{sac}/credibility-weights?min_tier=1` | Each registered reporter behind the asset's reserve reports, with the stake the registry tracks for them and their share of the total in basis points. `stake` and `weight_bps` are `null` when the stake is not known, for example on a registry deployed before stakes existed. Informational: `coverage()` is not weighted by stake |
+| `GET /v1/assets/{sac}/floor` | The minimum coverage the asset's policy requires of it (`floor_bps`), taken from the active asset groups that name it: each carries a `min_coverage_bps`, an asset in several must satisfy all of them, so the strictest binds and `groups` lists where it came from. `null` when no active group names the asset, which is most of them. `coverage_bps` is the current figure for comparison and `meets_floor` is `null` when either is unknown |
+| `GET /v1/assets/{sac}/surplus?limit=100` | Each point at which the asset's coverage stood above the floor its active groups require (`surplus_bps`, and `surplus_amount` as reserves beyond the requirement), newest first. Captured as the supply snapshot or reserve report behind it is indexed, because the next post replaces the figures a surplus was computed from. Empty for an asset in no active group or never above its floor |
 | `GET /v1/assets/{sac}/tier-breakdown?min_tier=1` | Each reporter's contribution to each tier of the asset's reserve evidence: report count and latest report per tier, whether it is the tier's latest, and which report `coverage()` selects at `min_tier`. All three tiers are listed, strongest first. `diversity` is the asset's concentration metric — distinct reporters and tiers, the Herfindahl–Hirschman index of report counts (`hhi_bps`) and the top reporter's share — recomputed in the same transaction as every new report; `null` without reports |
-| `GET /v1/disputes?status=open&sac=&reporter=&disputer=&limit=100&offset=0` | Disputes across all assets, newest first, each with its `sac`. Filters combine; `next_offset` is present while another page exists |
-| `GET /v1/reporters?tier=auditor_signed&active=true&sort=score&order=desc&limit=100&offset=0` | Every registered reporter, active or revoked unless `active` is given, with the strongest reserve-report tier they have posted, their asset and report counts, and the registry's nullable `reputation_score` and `expires_at`. Sorts by `name`, `address`, `tier`, `score`, `expiry` or `updated_at`; pages with `next_offset`. |
+| `GET /v1/assets/{sac}/reporters/diversity` | The asset's reporter concentration metrics directly: distinct reporters and tiers, report count, `hhi_bps`, `top_reporter`, `top_reporter_bps`, and when the figures were computed. A listed asset with no reports returns zero counts and figures; an unknown asset returns `404` |
+| `GET /v1/disputes?status=open&sac=&reporter=&disputer=&limit=100&offset=0` | Disputes across all assets, newest first, each with its `sac`. Filters combine; accepts `offset` or `cursor`; `next_offset` and `next_cursor` are present while another page exists |
+| `GET /v1/reporters?tier=auditor_signed&active=true&sort=score&order=desc&limit=100&offset=0` | Every registered reporter, active or revoked unless `active` is given, with the strongest reserve-report tier they have posted, their asset and report counts, and the registry's nullable `reputation_score` and `expires_at`. Sorts by `name`, `address`, `tier`, `score`, `expiry` or `updated_at`; accepts `offset` or `cursor` paging and returns `next_offset` and `next_cursor` while another page exists. |
 | `GET /v1/reporters?include_deleted=true` | Registered reporters. De-registered reporters are soft-deleted and left out unless `include_deleted=true`, which also reports their `deleted_at` |
+| `GET /v1/reporters/banned?limit=100&offset=0` | Permanently banned reporter addresses, newest ban first, with `X-Total-Count` and `next_offset`. Empty until the contracts emit a ban event. |
+| `GET /v1/reporters/{address}/delegation?limit=100` | Delegation relationships of an account or contract address: the `delegate` it appointed to post for it (or `null`), the `delegators` that currently delegate to it, and its appointment `history`, newest first. |
+| `GET /v1/admin/materialized-views` | Materialized views with size, whether they can be refreshed concurrently, and the last manual rebuild (admin token required) |
+| `POST /v1/admin/materialized-views/{name}/refresh?concurrently=true` | Rebuild a materialized view now, e.g. `latest_coverage` after a manual data fix (admin token required). `409` if a rebuild of that view is already running. |
 | `GET /v1/reporters/{address}/stake-lock` | Whether open disputes hold the reporter's stake (`locked`), the first ledger at which none of them does (`unlock_ledger`, `null` when not locked) and the disputes themselves, as indexed up to `as_of_ledger`. `404` for an unknown reporter |
+| `GET /v1/reporters/{address}/cadence` | When the reporter's next reserve report falls due, per asset and overall. Deadlines are each report's `as_of` plus `REPORTER_STALE_THRESHOLD`, the point past which a figure is stale and its asset stops counting as covered; `next_due_at` is the soonest of them and `overdue_count` how many have passed. `interval_seconds` and every `due_at` are `null` when the threshold is disabled. `404` for an unknown reporter |
 | `GET /v1/assets/{sac}/proof?min_tier=1` | The merkle root of reserve evidence (`proof_hash`) on the asset's most recent report that carries one, with that report. `404 proof_not_found` when there is none, which is every asset until the contracts accept a proof |
-| `GET /v1/issuers?limit=50&covered=true&cursor=<opaque>` | Issuers derived from the listed assets, most assets first, each with its assets and their live coverage. `covered=true` keeps only issuers whose assets all carry a live figure at 100% or more (default limit 50, maximum 200). |
+| `GET /v1/issuers?limit=50&covered=true&cursor=<opaque>` | Issuers derived from the listed assets, most assets first, each with its assets and their live coverage. `covered=true` keeps only issuers whose assets all carry a live figure at 100% or more (default limit 50, maximum 200). Accepts cursor or offset paging. |
 | `GET /v1/admin/time-locked-actions?status=pending&contract=&limit=100` | Admin actions waiting out a ledger delay: today, contract upgrades proposed on the coverage ledger or the reporter registry, from their `upgrade_proposed`, `upgrade_executed` and `upgrade_cancelled` events. Pending by default (`status=executed`, `cancelled`, `superseded` or `all` for the rest), soonest first, with `ready` and `ledgers_remaining` against the latest scanned ledger. Read-only and public: every field is on chain |
 | `GET /v1/governance/votes?limit=100` | Active on-chain upgrade proposals, represented as governance votes. Pending proposals are soonest executable first, with `ready` and `ledgers_remaining` against the latest scanned ledger. Read-only and public |
 | `POST /v1/admin/reporter/{address}/suspend` | Temporarily annotate an active reporter as suspended in this indexer (admin token required); supply `suspended_until` as a future RFC3339 timestamp. This does not revoke the reporter on chain or change contract-derived coverage. |
@@ -230,6 +241,18 @@ on `message`. See `ErrorResponse` in
 
 Webhook registration and signature verification are covered in the
 [webhook guide](docs/webhooks.md).
+
+### API key authentication for premium endpoints
+
+Set `API_KEY_AUTH_ENABLED=true` to require an API key on the premium endpoints:
+`GET /v1/stats`, `GET /v1/events`, `POST /v1/assets/batch`,
+`POST /v1/assets/batch-covered`, `GET /v1/assets/{sac}/reports/export.csv`,
+`GET /v1/assets/{sac}/tier-breakdown`,
+`GET /v1/assets/{sac}/credibility-weights`, `GET /v1/assets/{sac}/vault` and
+`GET /v1/assets/{sac}/audit`. Clients send the key in the `X-Api-Key` header.
+Create a key with `plimsoll-indexer keygen` against `DATABASE_URL`; only a bcrypt
+hash is stored in `api_keys`. Missing or invalid keys receive `401
+unauthorized`. Public endpoints stay unauthenticated.
 
 Breaking API changes (a removed field, a renamed endpoint, a newly required
 parameter) are recorded by hand in
@@ -266,6 +289,22 @@ when no endpoint is configured and does not require `METRICS_ENABLED`.
 `/v1/assets/{sac}`, `/v1/network` and `/v1/breakdowns/{hash}` return an `ETag`;
 send it back as `If-None-Match` and the API answers `304 Not Modified` with no
 body while the representation is unchanged.
+
+### Rate limiting
+
+The HTTP API limits requests per client IP and per API key. Limits are
+configured with `RATE_LIMIT_ENABLED` (default `true`), `RATE_LIMIT_PER_IP`
+(default `120`), `RATE_LIMIT_PER_KEY` (default `600`) and `RATE_LIMIT_WINDOW`
+(default `1m`). A limit of `0` disables that bucket. Requests with `X-Api-Key`
+(or `Authorization: Bearer <key>`) use an independent per-key quota; requests
+without a key use the per-IP quota. The per-IP bucket uses the client address
+from `X-Forwarded-For` / `X-Real-IP` when present, otherwise the socket address.
+The counters live in the process, so separate indexer instances keep separate
+quotas.
+
+Every response carries `RateLimit-Limit`, `RateLimit-Remaining`,
+`RateLimit-Reset` and `X-RateLimit-*` headers. Requests over a limit get `429`
+with `Retry-After` and `{"code":"rate_limited","message":"rate limit exceeded"}`.
 ### OpenAPI spec
 
 [internal/api/openapi.yaml](internal/api/openapi.yaml) is generated, not
@@ -396,6 +435,66 @@ the replay updates them idempotently instead of deleting them.
 job deletes older snapshots, reports and breakdowns that no surviving snapshot
 still references, then vacuums the affected tables. It logs the row counts it
 removed.
+
+`reserve_reports` is partitioned by the UTC month of `posted_at`, so a month of
+reports that expired as a whole is dropped rather than deleted row by row, and a
+date-bounded query reads only the months it covers.
+
+### Backups
+
+Set `BACKUP_S3_BUCKET` (and `BACKUP_S3_ENDPOINT` for anything but AWS S3) to
+back the database up every `BACKUP_INTERVAL`. The same can be done by hand:
+
+```bash
+go run ./cmd/plimsoll-indexer backup          # take one now
+go run ./cmd/plimsoll-indexer backup -list    # list what is stored
+go run ./cmd/plimsoll-indexer restore         # newest backup into an empty database
+```
+
+See [Backups](docs/runbook.md#backups) in the runbook for restoring over
+existing data and across versions.
+
+### Metrics of one-off commands
+
+`backfill`, `backfill-event-type`, `reindex`, `replay`, `migrate`, `verify`,
+`backup` and `restore` end before Prometheus could scrape them. With
+`PUSHGATEWAY_URL` set, each pushes its outcome to a
+[Pushgateway](https://github.com/prometheus/pushgateway) when it finishes; see
+[Metrics of one-off commands](docs/runbook.md#metrics-of-one-off-commands).
+
+### Anomaly summary email
+
+Set `ANOMALY_EMAIL_PROVIDER` to `sendgrid` or `mailgun` to email operators a
+daily summary. It also needs `ANOMALY_EMAIL_API_KEY` (or
+`ANOMALY_EMAIL_API_KEY_FILE`), `ANOMALY_EMAIL_FROM` and a comma-separated
+`ANOMALY_EMAIL_TO`, plus `ANOMALY_EMAIL_MAILGUN_DOMAIN` for Mailgun; the
+indexer refuses to start with an incomplete configuration. Mailgun's EU region
+is `ANOMALY_EMAIL_API_BASE_URL=https://api.eu.mailgun.net`.
+
+At `ANOMALY_EMAIL_SEND_AT` (`HH:MM` UTC, default `08:00`) the summary covers
+the 24 hours before it:
+
+| Section | Reported when |
+| --- | --- |
+| Coverage shortfalls | The asset's live coverage, chosen and rounded as `coverage()` does on chain, is below `ANOMALY_COVERAGE_MIN_BPS` (default `10000`, 100%) |
+| Supply drops | A snapshot posted in the window fell by `ANOMALY_SUPPLY_DROP_BPS` or more (default `2000`, 20%) against the asset's previous one |
+| Stale supply | The asset's newest supply snapshot is older than `ANOMALY_STALE_SUPPLY_AFTER` (default `24h`), or it has none |
+| Reserve documents | A report posted in the window has a document that did not match its on-chain hash or could not be fetched |
+| Disputes, freezes | A dispute was opened, or an asset frozen, in the window |
+| Webhooks | Deliveries were dead-lettered in the window. Only the endpoint's host is shown, since a URL can carry a token |
+
+Frozen assets and assets aliased to a successor are retired, so they are not
+reported as stale or under-covered. Each section lists 25 rows and counts the
+rest. A day with nothing to report still gets a short "no anomalies" email
+unless `ANOMALY_EMAIL_SEND_EMPTY=false`, so silence never has to be read as
+"all clear".
+
+Every window is recorded in `anomaly_email_runs`, and an instance claims a
+window before sending it, so the summary goes out once however many instances
+run. A send the provider rejects is retried 15 minutes later, up to five
+attempts, with the provider's error kept in `last_error`. An indexer that was
+down at the send time sends the missed summary when it comes back the same day.
+The API key is never logged.
 
 ## Quick start
 

@@ -102,6 +102,28 @@ def valid_plimsoll_signature(raw_body: bytes, secret: str, header: str) -> bool:
     return hmac.compare_digest(header.removeprefix("sha256="), expected)
 ```
 
+Every delivery also carries `X-Plimsoll-Timestamp` (Unix seconds) and
+`X-Plimsoll-Signature-V1`, which is the same HMAC over the exact bytes
+`<timestamp>.<body>`. Checking the timestamped header lets a receiver reject a
+captured delivery replayed later. Accept a timestamp within a short tolerance of
+the receiver's clock, for example five minutes:
+
+```python
+import hashlib
+import hmac
+
+def valid_timestamped_signature(raw_body: bytes, secret: str, timestamp: str, header: str, tolerance_seconds: int = 300) -> bool:
+    if not header.startswith("sha256="):
+        return False
+    ts = int(timestamp)
+    if abs(time.time() - ts) > tolerance_seconds:
+        return False
+    expected = hmac.new(
+        secret.encode("utf-8"), f"{ts}.".encode("utf-8") + raw_body, hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(header.removeprefix("sha256="), expected)
+```
+
 A delivered TOML-change body has this shape:
 
 ```json
@@ -126,7 +148,10 @@ This guide covers issuer TOML change subscriptions at `/v1/webhooks`. Coverage
 threshold alerts are a separate feature with their own routes
 (`/v1/coverage-webhooks`), table (`coverage_webhooks`) and shared signing secret
 (`WEBHOOK_SIGNING_SECRET`); see the "Coverage alerts" section of the
-[README](../README.md) for the request body, payload and signature header.
+[README](../README.md) for the request body and payload. Coverage alert
+deliveries send the same `X-Plimsoll-Signature-256`, `X-Plimsoll-Timestamp` and
+`X-Plimsoll-Signature-V1` headers as TOML webhooks, plus the legacy
+`X-Plimsoll-Signature` header for older receivers. Verify them the same way.
 
 ## Failed deliveries
 

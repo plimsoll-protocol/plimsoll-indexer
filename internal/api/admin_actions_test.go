@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"io"
 	"log/slog"
 	"math/big"
@@ -29,6 +30,72 @@ func serverForNetwork(f *fake) *httptest.Server {
 		Changelog: testChangelog,
 	}
 	return httptest.NewServer(s.Handler())
+}
+
+func TestAuditTrailEndpoint(t *testing.T) {
+	f := newFake()
+	f.auditTrail = []store.AuditEntry{
+		{ID: 2, OccurredAt: now, Actor: "admin", Action: "webhook.create", EntityType: "webhook", EntityID: "1", Details: []byte(`{"url":"https://example.example/hook"}`)},
+		{ID: 1, OccurredAt: now.Add(-time.Minute), Actor: "admin", Action: "webhook.delete", EntityType: "webhook", EntityID: "2", Details: []byte(`{}`)},
+	}
+	srv := httptest.NewServer((&Server{
+		Store:             f,
+		WebhookAdminToken: "admin-token",
+		CORS:              []string{"*"},
+		Log:               slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:               func() time.Time { return now },
+	}).Handler())
+	defer srv.Close()
+
+	unauthorized, err := http.Get(srv.URL + "/v1/admin/audit-trail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthorized.Body.Close()
+	if unauthorized.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthorized status = %d, want 401", unauthorized.StatusCode)
+	}
+
+	do := func(query string) []any {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/v1/admin/audit-trail"+query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer admin-token")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("query %q status = %d, want 200", query, resp.StatusCode)
+		}
+		var body struct {
+			Entries []store.AuditEntry `json:"entries"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		out := make([]any, len(body.Entries))
+		for i, e := range body.Entries {
+			out[i] = e
+		}
+		return out
+	}
+
+	all := do("")
+	if len(all) != 2 {
+		t.Fatalf("all entries = %+v, want 2", all)
+	}
+	created := do("?action=webhook.create")
+	if len(created) != 1 {
+		t.Fatalf("filtered entries = %+v, want 1", created)
+	}
+	older := do("?after=2")
+	if len(older) != 1 || older[0].(store.AuditEntry).ID != 1 {
+		t.Fatalf("entries after id 2 = %+v, want id 1", older)
+	}
 }
 
 func TestGovernanceVotesEndpoint(t *testing.T) {

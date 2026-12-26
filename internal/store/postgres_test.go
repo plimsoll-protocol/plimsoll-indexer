@@ -851,12 +851,15 @@ func TestEventIDMigrationRepairsLegacyTables(t *testing.T) {
 	if err := s.pool.QueryRow(context.Background(), `
 		SELECT count(*)
 		FROM pg_constraint
-		WHERE conname IN ('supply_snapshots_event_id_unique', 'reserve_reports_event_id_unique')`,
+		WHERE conname = 'supply_snapshots_event_id_unique'
+		   OR (conname = 'reserve_reports_pkey'
+		       AND pg_get_constraintdef(oid) = 'PRIMARY KEY (event_id, posted_at)')`,
 	).Scan(&constraints); err != nil {
 		t.Fatal(err)
 	}
+	// 0017 replaces the reports' key with one that holds the partition key.
 	if constraints != 2 {
-		t.Fatalf("created %d event ID constraints, want 2", constraints)
+		t.Fatalf("found %d event ID constraints, want 2", constraints)
 	}
 }
 

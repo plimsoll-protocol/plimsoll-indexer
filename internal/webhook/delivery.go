@@ -161,7 +161,7 @@ func (d *Dispatcher) DeliverTest(ctx context.Context, w store.Webhook) (int, err
 		return 0, fmt.Errorf("create webhook request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Plimsoll-Signature-256", Sign(payload, secret))
+	SetSignatureHeaders(req, payload, secret, d.Now())
 	resp, err := d.Client.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("send webhook request: %w", err)
@@ -251,7 +251,7 @@ func (d *Dispatcher) deliver(ctx context.Context, w store.Webhook, payload []byt
 		return fmt.Errorf("create webhook request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Plimsoll-Signature-256", Sign(payload, secret))
+	SetSignatureHeaders(req, payload, secret, d.Now())
 
 	attemptedAt := d.Now().UTC()
 	started := time.Now()

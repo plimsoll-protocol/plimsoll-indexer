@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestCheckConnection(t *testing.T) {
@@ -38,22 +40,41 @@ func TestCheckConnectionOnAClosedPool(t *testing.T) {
 	}
 }
 
-func TestIngestStreamLockCoordinatesReplicas(t *testing.T) {
+func TestWaitForWriteCapacityBlocksUntilPoolHasRoom(t *testing.T) {
 	s, _ := openStore(t)
 	ctx := context.Background()
-	unlock, acquired, err := s.TryIngestStreamLock(ctx, "coverage")
-	if err != nil || !acquired {
-		t.Fatalf("first lock = acquired %v, err %v", acquired, err)
-	}
-	defer unlock()
 
-	_, acquired, err = s.TryIngestStreamLock(ctx, "coverage")
-	if err != nil || acquired {
-		t.Fatalf("duplicate lock = acquired %v, err %v; want busy", acquired, err)
+	stats := s.pool.Stat()
+	conns := make([]*pgxpool.Conn, 0, stats.MaxConns())
+	for range stats.MaxConns() {
+		conn, err := s.pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, conn)
 	}
-	otherUnlock, acquired, err := s.TryIngestStreamLock(ctx, "reporters")
-	if err != nil || !acquired {
-		t.Fatalf("independent stream lock = acquired %v, err %v", acquired, err)
+	defer func() {
+		for _, conn := range conns {
+			conn.Release()
+		}
+	}()
+
+	done := make(chan error, 1)
+	go func() { done <- s.WaitForWriteCapacity(ctx) }()
+	select {
+	case err := <-done:
+		t.Fatalf("WaitForWriteCapacity returned while pool was full: %v", err)
+	case <-time.After(50 * time.Millisecond):
 	}
-	otherUnlock()
+
+	conns[0].Release()
+	conns = conns[1:]
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("WaitForWriteCapacity: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("WaitForWriteCapacity did not return after a connection was released")
+	}
 }

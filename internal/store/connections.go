@@ -44,27 +44,23 @@ func (s *Store) CheckConnection(ctx context.Context) (ConnectionHealth, error) {
 	return h, nil
 }
 
-// TryIngestStreamLock gives one process at a time ownership of an ingest
-// cursor. Distinct cursor names can be processed by different replicas.
-func (s *Store) TryIngestStreamLock(ctx context.Context, name string) (func(), bool, error) {
-	conn, err := s.pool.Acquire(ctx)
-	if err != nil {
-		return nil, false, fmt.Errorf("acquire connection for ingest stream lock: %w", err)
+// WaitForWriteCapacity blocks until the primary pool has a free connection.
+// Ingestion calls it before requesting another event page so a saturated
+// database stops the producer instead of accumulating work in memory.
+func (s *Store) WaitForWriteCapacity(ctx context.Context) error {
+	const pollInterval = 100 * time.Millisecond
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	for {
+		stats := s.pool.Stat()
+		if stats.MaxConns() <= 0 || stats.AcquiredConns() < stats.MaxConns() {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
 	}
-	lockName := "plimsoll:ingest:" + name
-	var acquired bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, lockName).Scan(&acquired); err != nil {
-		conn.Release()
-		return nil, false, fmt.Errorf("acquire ingest stream lock %q: %w", name, err)
-	}
-	if !acquired {
-		conn.Release()
-		return nil, false, nil
-	}
-	unlock := func() {
-		_, _ = conn.Exec(context.Background(),
-			`SELECT pg_advisory_unlock(hashtextextended($1, 0))`, lockName)
-		conn.Release()
-	}
-	return unlock, true, nil
 }

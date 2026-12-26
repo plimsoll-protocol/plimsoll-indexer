@@ -2,13 +2,12 @@ package api
 
 import (
 	"encoding/json"
+	"gopkg.in/yaml.v3"
 	"net/http"
 	"net/http/httptest"
-	"testing"
 	"strings"
-	"gopkg.in/yaml.v3"
+	"testing"
 )
-
 
 // TestGeneratedOpenAPIIsUpToDate is the golden-file check: openapi.yaml is
 // generated from the route table and openapi.components.yaml, and this fails
@@ -62,6 +61,7 @@ func TestGeneratedOpenAPIHasEveryRoute(t *testing.T) {
 		}
 	}
 }
+
 type Handler struct{}
 
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
@@ -76,7 +76,7 @@ func TestAPIResponseSchemaValidationEveryEndpoint(t *testing.T) {
 	h.RegisterRoutes(mux)
 
 	srv := httptest.NewServer(mux)
-	defer srv.Close() 
+	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/v1/health")
 	if err != nil {

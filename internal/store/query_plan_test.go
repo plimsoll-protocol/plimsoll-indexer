@@ -66,7 +66,9 @@ func TestCoverageSelectionUsesIndexes(t *testing.T) {
 	if strings.Contains(latest, "Seq Scan on reserve_reports") {
 		t.Fatalf("coverage selection still scans reserve_reports:\n%s", latest)
 	}
-	if !strings.Contains(latest, "reserve_reports_sac_tier_asof") {
+	// Plans name the partitions' own indexes, which Postgres names after the
+	// partition and the columns of the parent's index.
+	if !strings.Contains(latest, "_sac_tier_as_of_idx on reserve_reports_") {
 		t.Fatalf("coverage selection does not use reserve_reports_sac_tier_asof:\n%s", latest)
 	}
 
@@ -74,7 +76,7 @@ func TestCoverageSelectionUsesIndexes(t *testing.T) {
 	if strings.Contains(history, "Seq Scan on reserve_reports") {
 		t.Fatalf("report history still scans reserve_reports:\n%s", history)
 	}
-	if !strings.Contains(history, "reserve_reports_sac_posted_ledger") {
+	if !strings.Contains(history, "_sac_posted_ledger_as_of_idx on reserve_reports_") {
 		t.Fatalf("report history does not use reserve_reports_sac_posted_ledger:\n%s", history)
 	}
 

@@ -266,15 +266,29 @@ func startIndexer(t *testing.T, env map[string]string) (string, *indexer) {
 func startPostgres(t *testing.T) string {
 	t.Helper()
 	port := freePort(t)
-	dir := t.TempDir()
-	pg := embeddedpostgres.NewDatabase(embeddedpostgres.DefaultConfig().
-		Port(uint32(port)).
-		RuntimePath(filepath.Join(dir, "runtime")).
-		DataPath(filepath.Join(dir, "data")).
-		StartTimeout(time.Minute).
-		Logger(io.Discard))
-	if err := pg.Start(); err != nil {
-		t.Fatalf("start postgres: %v", err)
+	var pg *embeddedpostgres.EmbeddedPostgres
+	var lastErr error
+	// embedded-postgres downloads its binary from Maven Central on first start.
+	// A transient non-200 there (the error says "no version found") must not
+	// fail the whole smoke job, so retry with a fresh install directory.
+	for attempt := range 3 {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt*2) * time.Second)
+		}
+		dir := t.TempDir()
+		pg = embeddedpostgres.NewDatabase(embeddedpostgres.DefaultConfig().
+			Port(uint32(port)).
+			RuntimePath(filepath.Join(dir, "runtime")).
+			DataPath(filepath.Join(dir, "data")).
+			StartTimeout(time.Minute).
+			Logger(io.Discard))
+		if lastErr = pg.Start(); lastErr == nil {
+			break
+		}
+		t.Logf("start postgres attempt %d: %v", attempt+1, lastErr)
+	}
+	if lastErr != nil {
+		t.Fatalf("start postgres: %v", lastErr)
 	}
 	t.Cleanup(func() { _ = pg.Stop() })
 	return fmt.Sprintf("postgres://postgres:postgres@localhost:%d/postgres?sslmode=disable", port)

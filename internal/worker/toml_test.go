@@ -4,10 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,13 +31,17 @@ type tomlTestStore struct {
 	contents     map[string]string
 	changed      int
 	attestations []string
+	lastBody     []byte
+	lastErr      string
 }
 
 func (s *tomlTestStore) ListAssets(context.Context) ([]coverage.Asset, error) {
 	return s.assets, nil
 }
 
-func (s *tomlTestStore) SaveToml(context.Context, string, []byte, string, time.Time) error {
+func (s *tomlTestStore) SaveToml(_ context.Context, _ string, body []byte, errText string, _ time.Time) error {
+	s.lastBody = append([]byte(nil), body...)
+	s.lastErr = errText
 	return nil
 }
 
@@ -61,6 +69,146 @@ type tomlTestNotifier struct {
 func (n *tomlTestNotifier) TOMLChanged(_ context.Context, issuer, domain, oldHash, newHash string) error {
 	n.changes = append(n.changes, [4]string{issuer, domain, oldHash, newHash})
 	return nil
+}
+
+type tomlTestFetcher struct {
+	snap stellartoml.Snapshot
+	err  error
+}
+
+func (f tomlTestFetcher) FetchRawSnapshot(context.Context, string, string, string) (stellartoml.Snapshot, error) {
+	return f.snap, f.err
+}
+
+type tomlTestAttestation struct {
+	calls int
+}
+
+func (a *tomlTestAttestation) Fetch(context.Context, string) (string, error) {
+	a.calls++
+	return strings.Repeat("a", 64), nil
+}
+
+func TestTomlSyncRejectsInvalidReserveLink(t *testing.T) {
+	info := stellartoml.Info{
+		HomeDomain: "issuer.example",
+		Currency: &stellartoml.Currency{
+			Code:                 "PUSD",
+			Issuer:               "GISSUER",
+			AttestationOfReserve: "ftp://issuer.example/reserves.pdf",
+		},
+	}
+	db := &tomlTestStore{
+		assets:   []coverage.Asset{{SAC: "CSAC", Code: "PUSD", Issuer: "GISSUER"}},
+		hashes:   make(map[string]string),
+		contents: make(map[string]string),
+	}
+	att := &tomlTestAttestation{}
+	syncer := &TomlSync{
+		Horizon:     tomlTestHorizon{},
+		Fetcher:     tomlTestFetcher{snap: stellartoml.Snapshot{Info: info, Hash: strings.Repeat("b", 64)}},
+		Store:       db,
+		Attestation: att,
+		MaxAge:      -time.Second,
+		Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	if err := syncer.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if att.calls != 0 {
+		t.Fatalf("fetched an invalid reserve link %d times, want 0", att.calls)
+	}
+	if db.lastErr == "" || !strings.Contains(db.lastErr, "attestation_of_reserve") {
+		t.Fatalf("toml_error = %q, want an attestation_of_reserve validation error", db.lastErr)
+	}
+	if strings.Contains(string(db.lastBody), "ftp://issuer.example/reserves.pdf") {
+		t.Fatalf("stored TOML still contains the rejected reserve link: %s", db.lastBody)
+	}
+}
+
+type concurrentTomlFetcher struct {
+	inFlight atomic.Int32
+	max      atomic.Int32
+	pause    time.Duration
+}
+
+func (f *concurrentTomlFetcher) FetchRawSnapshot(context.Context, string, string, string) (stellartoml.Snapshot, error) {
+	n := f.inFlight.Add(1)
+	defer f.inFlight.Add(-1)
+	for {
+		m := f.max.Load()
+		if n <= m || f.max.CompareAndSwap(m, n) {
+			break
+		}
+	}
+	time.Sleep(f.pause)
+	return stellartoml.Snapshot{
+		Info: stellartoml.Info{HomeDomain: "issuer.example"},
+		Hash: strings.Repeat("c", 64),
+	}, nil
+}
+
+type concurrentTomlStore struct {
+	mu     sync.Mutex
+	assets []coverage.Asset
+	hashes map[string]string
+	saved  atomic.Int32
+}
+
+func (s *concurrentTomlStore) ListAssets(context.Context) ([]coverage.Asset, error) {
+	return s.assets, nil
+}
+
+func (s *concurrentTomlStore) SaveToml(context.Context, string, []byte, string, time.Time) error {
+	s.saved.Add(1)
+	return nil
+}
+
+func (s *concurrentTomlStore) RecordAttestation(context.Context, string, string, string, time.Time) error {
+	return nil
+}
+
+func (s *concurrentTomlStore) SaveIssuerTomlSnapshotWithContent(_ context.Context, issuer, _, hash, _ string, _ time.Time) (string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hashes == nil {
+		s.hashes = make(map[string]string)
+	}
+	old := s.hashes[issuer]
+	s.hashes[issuer] = hash
+	return old, old == "", nil
+}
+
+func TestTomlSyncProcessesAssetsConcurrently(t *testing.T) {
+	const assetCount = 4
+	assets := make([]coverage.Asset, assetCount)
+	for i := range assets {
+		assets[i] = coverage.Asset{
+			SAC:    fmt.Sprintf("CSAC%d", i),
+			Code:   "PUSD",
+			Issuer: fmt.Sprintf("GISSUER%d", i),
+		}
+	}
+	fetcher := &concurrentTomlFetcher{pause: 50 * time.Millisecond}
+	db := &concurrentTomlStore{assets: assets}
+	syncer := &TomlSync{
+		Horizon: tomlTestHorizon{},
+		Fetcher: fetcher,
+		Store:   db,
+		Workers: assetCount,
+		MaxAge:  time.Hour,
+		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:     func() time.Time { return time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC) },
+	}
+	if err := syncer.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.saved.Load(); got != assetCount {
+		t.Fatalf("saved %d assets, want %d", got, assetCount)
+	}
+	if peak := fetcher.max.Load(); peak < 2 {
+		t.Fatalf("max concurrent fetches = %d, want >= 2", peak)
+	}
 }
 
 func TestTomlSyncDetectsAndDeliversContentChange(t *testing.T) {

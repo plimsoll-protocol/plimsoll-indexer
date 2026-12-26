@@ -134,7 +134,8 @@ func decodeLedger(lcm xdr.LedgerCloseMeta, passphrase string, contractIDs []stri
 				raw = append(raw, soroban.NewRawEvent(info))
 				decodedEvent, err := filter.Decode(info)
 				if err != nil {
-					return nil, nil, err
+					decoded = append(decoded, soroban.NewFailedEvent(info, err))
+					continue
 				}
 				if decodedEvent != nil {
 					decoded = append(decoded, decodedEvent)

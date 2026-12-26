@@ -78,22 +78,22 @@ func (s *Server) tierBreakdown(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	rows, err := s.Store.AssetTierReports(ctx, sac)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	latest, err := s.Store.LatestReports(ctx, sac)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	supply, err := s.Store.LatestSupply(ctx, sac)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	diversity, err := s.Store.AssetDiversity(ctx, sac)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 

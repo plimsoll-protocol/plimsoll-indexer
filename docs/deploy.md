@@ -32,12 +32,29 @@ seed of a funded account registered with the reporter registry's `SupplyPoster`
 role. Never put a seed in this guide, source control, an image, or a checked-in
 environment file.
 
+## Optional read replica
+
+Set `DATABASE_READ_REPLICA_URL` to route REST and GraphQL database reads to a
+Postgres read replica. The primary `DATABASE_URL` remains the target for worker
+reads and every write, including webhook administration. The replica is
+connected without running migrations; migrations are applied only to primary
+at startup.
+
+Replica reads are strict: if the replica is unavailable or lagging, the API
+returns the resulting database error rather than retrying against primary. The
+replica must have the current schema and read permissions. The replica password
+defaults to the resolved primary database password; set
+`DATABASE_READ_REPLICA_PASSWORD_SECRET_NAME` for a distinct secret. If neither
+secret name is set, the replica URL's password is used.
+
 Instead of environment variables, the poster secret and the database password
 can come from a secrets backend. Set `SECRETS_PROVIDER=ssm` (AWS Systems Manager
 Parameter Store) or `gcp` (GCP Secret Manager) and name the parameter or secret
 in `SUPPLY_POSTER_SECRET_NAME` and `DATABASE_PASSWORD_SECRET_NAME`. Values are
-fetched once at startup and never logged. Leave a name unset to keep that
-credential in its environment variable. See the
+fetched once at startup and never logged. For a replica with a distinct
+password, use `DATABASE_READ_REPLICA_PASSWORD_SECRET_NAME`; otherwise it
+inherits the primary database password. Leave a name unset to keep that
+credential in its environment variable or URL. See the
 [operations runbook](runbook.md#secrets-backend) for the provider setup details.
 
 Optional webhook administration requires both `WEBHOOK_ADMIN_TOKEN` and
@@ -62,6 +79,32 @@ from the Dockerfile or run the published GHCR image. Configure the environment
 variables above in the hosting service rather than baking secrets into the
 image. The container honors the provider-assigned `PORT`; its default is
 `8080`, and `/healthz` is the health-check endpoint.
+
+## Kubernetes with Helm
+
+The chart at [`charts/plimsoll-indexer`](../charts/plimsoll-indexer) deploys
+the API and its workers as one service. It expects an externally managed
+Postgres database; migrations run against primary at startup. The default
+network and contract IDs target testnet. Set the contract IDs and network
+configuration for any other network.
+
+Create a Kubernetes Secret out-of-band with a `DATABASE_URL` key, and add any
+optional credentials such as `SUPPLY_POSTER_SECRET` or
+`DATABASE_READ_REPLICA_URL` as additional keys. Keep those values in a secret
+manager or protected environment file; do not pass them as Helm `--set`
+arguments. Then install or upgrade the chart with one command:
+
+```sh
+helm upgrade --install plimsoll-indexer ./charts/plimsoll-indexer \
+  --namespace plimsoll --create-namespace \
+  --set secretEnv.existingSecret=plimsoll-indexer
+```
+
+The chart defaults to one replica because each instance runs the background
+workers as well as the API. Readiness uses `/healthz`; startup and liveness use
+`/v1/version` so a transient database outage does not restart the process.
+Ingress is disabled by default; enable and configure it in a values file when
+the API should be reachable outside the cluster.
 
 ## Render
 

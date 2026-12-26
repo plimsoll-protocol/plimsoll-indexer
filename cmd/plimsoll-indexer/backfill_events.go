@@ -44,7 +44,7 @@ func runBackfillEventTypeCommand(args []string) int {
 	log := newLogger(cfg.LogLevel)
 
 	ctx := context.Background()
-	db, err := store.Open(ctx, cfg.DatabaseURL)
+	db, err := store.OpenWithConfig(ctx, cfg.DatabaseURL, cfg.DatabasePassword, storeTimeouts(cfg))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "backfill-event-type: connect database: %v\n", err)
 		return 1
@@ -61,6 +61,7 @@ func runBackfillEventTypeCommand(args []string) int {
 		EventType:   *eventType,
 		StartLedger: uint32(*startLedger),
 		EndLedger:   uint32(*endLedger),
+		BatchSize:   cfg.IngestBatchSize,
 		Log:         log.With("job", "backfill", "event_type", *eventType),
 	}
 

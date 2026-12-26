@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sort"
 
 	"github.com/stellar/go-stellar-sdk/strkey"
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -76,6 +77,43 @@ func BytesN32Val(hexStr string) (xdr.ScVal, error) {
 var errType = errors.New("unexpected scval type")
 
 // AsSymbol returns the symbol name.
+// SymbolVal is a contract symbol, used as a struct field key.
+func SymbolVal(s string) (xdr.ScVal, error) {
+	if len(s) > 32 {
+		return xdr.ScVal{}, fmt.Errorf("symbol %q is longer than 32 characters", s)
+	}
+	sym := xdr.ScSymbol(s)
+	return xdr.ScVal{Type: xdr.ScValTypeScvSymbol, Sym: &sym}, nil
+}
+
+// VecVal is a contract vector of values.
+func VecVal(items []xdr.ScVal) xdr.ScVal {
+	v := xdr.ScVec(items)
+	vp := &v
+	return xdr.ScVal{Type: xdr.ScValTypeScvVec, Vec: &vp}
+}
+
+// StructVal encodes a `#[contracttype]` struct: an ScMap keyed by symbol, with
+// the keys in the sorted order the host requires. Field order in Rust does not
+// matter; the host compares the encoded keys.
+func StructVal(fields map[string]xdr.ScVal) (xdr.ScVal, error) {
+	keys := make([]string, 0, len(fields))
+	for k := range fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	m := make(xdr.ScMap, 0, len(keys))
+	for _, k := range keys {
+		key, err := SymbolVal(k)
+		if err != nil {
+			return xdr.ScVal{}, err
+		}
+		m = append(m, xdr.ScMapEntry{Key: key, Val: fields[k]})
+	}
+	mp := &m
+	return xdr.ScVal{Type: xdr.ScValTypeScvMap, Map: &mp}, nil
+}
+
 func AsSymbol(v xdr.ScVal) (string, error) {
 	if v.Type != xdr.ScValTypeScvSymbol || v.Sym == nil {
 		return "", fmt.Errorf("%w: want symbol, got %s", errType, v.Type)

@@ -24,7 +24,8 @@ internal/stellartoml/   SEP-1 fetch and parse
 internal/soroban/       ScVal helpers, event decoder, simulate→sign→send invoker
 internal/coverage/      data model + the contract's selection and bps rules
 internal/store/         migrations/NNNN_*.sql (applied once each, in order) + queries; raw_events + replay
-internal/worker/        ingest.go, poster.go, toml.go
+internal/backup/        S3-compatible bucket the database backups go to
+internal/worker/        ingest.go, poster.go, toml.go, backup.go, partitions.go
 internal/api/           HTTP handlers (Go 1.22 mux patterns)
 ```
 

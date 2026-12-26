@@ -65,7 +65,7 @@ func runBackfillCommand(args []string) int {
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 
-	db, err := store.Open(ctx, cfg.DatabaseURL)
+	db, err := store.OpenWithConfig(ctx, cfg.DatabaseURL, cfg.DatabasePassword, storeTimeouts(cfg))
 	if err != nil {
 		log.Error("open database", "err", err)
 		return 1

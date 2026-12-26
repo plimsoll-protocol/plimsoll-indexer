@@ -42,7 +42,7 @@ func (s *Server) assetBond(w http.ResponseWriter, r *http.Request) {
 	}
 	stakes, err := s.Store.AssetReporterStakes(r.Context(), sac, minTier)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 

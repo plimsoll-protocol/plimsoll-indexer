@@ -2,8 +2,12 @@ package api
 
 import (
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
+
+	"gopkg.in/yaml.v3"
 )
 
 //go:embed openapi.yaml
@@ -64,6 +68,29 @@ func GeneratedOpenAPI() []byte {
 	b.WriteString("components:\n")
 	writeIndented(&b, string(openAPIComponents), 2)
 	return []byte(b.String())
+}
+
+var (
+	openAPIJSONOnce sync.Once
+	openAPIJSON     []byte
+	openAPIJSONErr  error
+)
+
+// OpenAPIDocumentJSON returns the generated OpenAPI document encoded as JSON,
+// for clients and interactive tools that prefer JSON over YAML.
+func OpenAPIDocumentJSON() ([]byte, error) {
+	openAPIJSONOnce.Do(func() {
+		var doc map[string]any
+		if err := yaml.Unmarshal(openAPISpec, &doc); err != nil {
+			openAPIJSONErr = fmt.Errorf("decode OpenAPI spec: %w", err)
+			return
+		}
+		openAPIJSON, openAPIJSONErr = json.Marshal(doc)
+		if openAPIJSONErr != nil {
+			openAPIJSONErr = fmt.Errorf("encode OpenAPI spec as JSON: %w", openAPIJSONErr)
+		}
+	})
+	return openAPIJSON, openAPIJSONErr
 }
 
 // writeIndented copies YAML text to b with every non-empty line indented by

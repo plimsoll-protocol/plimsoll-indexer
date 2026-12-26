@@ -56,7 +56,7 @@ func (s *Server) reserveProof(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, reserveProofJSON{

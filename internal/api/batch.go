@@ -59,7 +59,7 @@ func (s *Server) batchAssets(w http.ResponseWriter, r *http.Request) {
 
 	found, err := s.Store.GetAssets(r.Context(), sacs)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	assets := make(map[string]coverage.Asset, len(found))
@@ -68,12 +68,12 @@ func (s *Server) batchAssets(w http.ResponseWriter, r *http.Request) {
 	}
 	supplies, err := s.Store.LatestSupplies(r.Context(), sacs)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	reports, err := s.Store.LatestReportsBySAC(r.Context(), sacs)
 	if err != nil {
-		s.fail(w, err)
+		s.fail(w, r, err)
 		return
 	}
 	out := make([]assetJSON, 0, len(assets))
@@ -86,7 +86,7 @@ func (s *Server) batchAssets(w http.ResponseWriter, r *http.Request) {
 		}
 		doc, err := s.assembleWithData(r.Context(), a, supplies[sac], reports[sac], minTier)
 		if err != nil {
-			s.fail(w, err)
+			s.fail(w, r, err)
 			return
 		}
 		out = append(out, doc)

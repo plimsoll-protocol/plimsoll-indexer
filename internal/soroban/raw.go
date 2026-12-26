@@ -47,6 +47,33 @@ func NewRawEvent(e protocol.EventInfo) RawEvent {
 	}
 }
 
+// FailedEvent is a raw event whose decoding failed. It travels through the
+// same page as decoded events so ingestion records it in the dead letter queue
+// and still advances past it (#306).
+type FailedEvent struct {
+	Meta
+	Raw   RawEvent
+	Error string
+}
+
+// NewFailedEvent wraps the raw form of an event that could not be decoded.
+func NewFailedEvent(e protocol.EventInfo, err error) FailedEvent {
+	raw := NewRawEvent(e)
+	closedAt, _ := time.Parse(time.RFC3339, e.LedgerClosedAt)
+	return FailedEvent{
+		Meta: Meta{
+			ID:              e.ID,
+			Ledger:          uint32(e.Ledger),
+			ClosedAt:        closedAt.UTC(),
+			TxHash:          e.TransactionHash,
+			Contract:        e.ContractID,
+			ProtocolVersion: raw.ProtocolVersion,
+		},
+		Raw:   raw,
+		Error: err.Error(),
+	}
+}
+
 // Info rebuilds the RPC event, so Decode reads a stored event the way it
 // read the live one.
 func (r RawEvent) Info() protocol.EventInfo {

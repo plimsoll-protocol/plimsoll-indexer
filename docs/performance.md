@@ -51,12 +51,19 @@ A page that carries no events skips the rebuild.
   change nothing. Replicas sharing a database coordinate each cursor with a
   Postgres advisory lock, allowing separate contract streams to progress on
   different replicas without double-processing one cursor.
+- **`INGEST_BATCH_SIZE` (200)** is the maximum number of events requested per
+  `getEvents` page. Raising it cuts RPC round trips but makes each ingest
+  transaction and view rebuild larger; lowering it smooths write latency.
 - **`REPORTER_INTERVAL` (5s)** polls the registry separately. Raise it if RPC
   rate limits are the bottleneck and reporter changes can wait.
 - **`STELLAR_RPC_URL`** should be a dedicated endpoint near the indexer. Add
   others in `STELLAR_RPC_URLS`: ingestion fails over to them, it does not spread
   load across them. RPC keeps about seven days of events, so a lag that only
   grows ends in lost events.
+- **Database backpressure.** Before requesting each event page, the ingester
+  waits while every primary-pool connection is in use. This keeps RPC fetching
+  paced by database capacity instead of buffering pages in memory; cancellation
+  and shutdown interrupt the wait.
 - **`RECONCILE_INTERVAL` (15m)** reads the supply and every tier's report of
   each asset from the contract, one call at a time. With hundreds of assets,
   raise it so a pass ends well before the next is due.
@@ -66,10 +73,19 @@ A page that carries no events skips the rebuild.
 - **Keep it close.** Every event takes several round trips inside one
   transaction, so network latency is multiplied by hundreds on a full page. Run
   Postgres in the same region, on the private network.
+- **Timeout per query type.** `DB_READ_TIMEOUT` and `DB_WRITE_TIMEOUT` bound
+  normal queries (both default to `DB_QUERY_TIMEOUT`, 30s).
+  `DB_MIGRATION_TIMEOUT` (5m) and `DB_PING_TIMEOUT` (5s) cover migrations and
+  connection checks. If a busy page times out on writes, raise
+  `DB_WRITE_TIMEOUT` rather than the read timeout.
 - **Connections.** The pool holds the larger of 4 and the number of CPUs. API
   requests and jobs share it. If requests queue while Postgres is idle, raise it
   in the URL: `DATABASE_URL=postgres://…/plimsoll?pool_max_conns=20`. The total
   over all instances must stay below the server's `max_connections`.
+- **Read replica.** Set `DATABASE_READ_REPLICA_URL` to move REST and GraphQL
+  reads to a replica while writes and workers stay on primary. Reads do not
+  fall back to primary, so the replica must be available and sufficiently
+  caught up for the freshness your clients need.
 - **`RETENTION_DAYS` (365)** is the most effective setting once history is
   large, because it bounds what each view rebuild reads. The nightly job deletes
   old supply snapshots, reserve reports and their breakdowns **permanently**;

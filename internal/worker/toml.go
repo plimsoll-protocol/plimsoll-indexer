@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/plimsoll-protocol/plimsoll-indexer/internal/coverage"
@@ -48,7 +49,10 @@ type TomlSync struct {
 	Attestation attestationFetcher
 	// MaxAge is how long a lookup result is kept before it is refreshed.
 	MaxAge time.Duration
-	Log    *slog.Logger
+	// Workers bounds how many assets are fetched and saved concurrently.
+	// Zero or less uses the default (8).
+	Workers int
+	Log     *slog.Logger
 	// Now returns the current time; nil means time.Now. Tests inject a fixed
 	// clock.
 	Now func() time.Time
@@ -64,52 +68,126 @@ func (t *TomlSync) Run(ctx context.Context) error {
 		clock = time.Now
 	}
 	now := clock().UTC()
-	for _, a := range assets {
-		if a.TomlCheckedAt != nil && now.Sub(*a.TomlCheckedAt) < t.MaxAge {
-			continue
-		}
-		snap, lookupErr := t.lookup(ctx, a.Code, a.Issuer)
-		info := snap.Info
-		if snap.Hash != "" {
-			oldHash, changed, err := t.Store.SaveIssuerTomlSnapshotWithContent(ctx, a.Issuer, info.HomeDomain, snap.Hash, snap.Content, now)
-			if err != nil {
-				return fmt.Errorf("save TOML hash for issuer %s: %w", a.Issuer, err)
+
+	workers := t.Workers
+	if workers <= 0 {
+		workers = 8
+	}
+	if workers > len(assets) {
+		workers = len(assets)
+	}
+	if workers == 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan coverage.Asset)
+	var wg sync.WaitGroup
+	var once sync.Once
+	var firstErr error
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for a := range jobs {
+				if err := t.syncAsset(ctx, a, now); err != nil {
+					once.Do(func() {
+						firstErr = err
+						cancel()
+					})
+					return
+				}
 			}
-			if changed {
-				t.Log.Info("issuer stellar.toml changed",
-					"issuer", a.Issuer,
-					"home_domain", info.HomeDomain,
-					"old_hash", oldHash,
-					"new_hash", snap.Hash)
-				if t.Webhooks != nil {
-					if err := t.Webhooks.TOMLChanged(ctx, a.Issuer, info.HomeDomain, oldHash, snap.Hash); err != nil {
-						t.Log.Error("issuer stellar.toml change webhook delivery failed",
-							"issuer", a.Issuer,
-							"home_domain", info.HomeDomain,
-							"old_hash", oldHash,
-							"new_hash", snap.Hash,
-							"err", err)
-					}
+		}()
+	}
+feed:
+	for _, a := range assets {
+		select {
+		case <-ctx.Done():
+			break feed
+		case jobs <- a:
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("toml sync: %w", err)
+	}
+	return nil
+}
+
+// syncAsset refreshes one asset's issuer TOML and attestation. It is safe to
+// call concurrently for different assets: the store uses a connection pool and
+// each asset writes only its own rows.
+func (t *TomlSync) syncAsset(ctx context.Context, a coverage.Asset, now time.Time) error {
+	if a.TomlCheckedAt != nil && now.Sub(*a.TomlCheckedAt) < t.MaxAge {
+		return nil
+	}
+	snap, lookupErr := t.lookup(ctx, a.Code, a.Issuer)
+	info := snap.Info
+	if lookupErr == nil {
+		if err := validateReserveLinks(&info); err != nil {
+			lookupErr = err
+		}
+	}
+	if snap.Hash != "" {
+		oldHash, changed, err := t.Store.SaveIssuerTomlSnapshotWithContent(ctx, a.Issuer, info.HomeDomain, snap.Hash, snap.Content, now)
+		if err != nil {
+			return fmt.Errorf("save TOML hash for issuer %s: %w", a.Issuer, err)
+		}
+		if changed {
+			t.Log.Info("issuer stellar.toml changed",
+				"issuer", a.Issuer,
+				"home_domain", info.HomeDomain,
+				"old_hash", oldHash,
+				"new_hash", snap.Hash)
+			if t.Webhooks != nil {
+				if err := t.Webhooks.TOMLChanged(ctx, a.Issuer, info.HomeDomain, oldHash, snap.Hash); err != nil {
+					t.Log.Error("issuer stellar.toml change webhook delivery failed",
+						"issuer", a.Issuer,
+						"home_domain", info.HomeDomain,
+						"old_hash", oldHash,
+						"new_hash", snap.Hash,
+						"err", err)
 				}
 			}
 		}
-		var body []byte
-		msg := ""
-		if lookupErr != nil {
-			msg = lookupErr.Error()
-		}
-		// Keep whatever we learned (e.g. home_domain) even on partial failure.
-		if info.HomeDomain != "" || lookupErr == nil {
-			body, _ = json.Marshal(info)
-		}
-		if err := t.Store.SaveToml(ctx, a.SAC, body, msg, now); err != nil {
-			return fmt.Errorf("save toml for %s: %w", a.Code, err)
-		}
-		if lookupErr != nil {
-			t.Log.Debug("stellar.toml lookup failed", "code", a.Code, "issuer", a.Issuer, "err", lookupErr)
-			continue
-		}
-		t.checkAttestation(ctx, a, info, now)
+	}
+	var body []byte
+	msg := ""
+	if lookupErr != nil {
+		msg = lookupErr.Error()
+	}
+	// Keep whatever we learned (e.g. home_domain) even on partial failure.
+	if info.HomeDomain != "" || lookupErr == nil {
+		body, _ = json.Marshal(info)
+	}
+	if err := t.Store.SaveToml(ctx, a.SAC, body, msg, now); err != nil {
+		return fmt.Errorf("save toml for %s: %w", a.Code, err)
+	}
+	if lookupErr != nil {
+		t.Log.Debug("stellar.toml lookup failed", "code", a.Code, "issuer", a.Issuer, "err", lookupErr)
+		return nil
+	}
+	t.checkAttestation(ctx, a, info, now)
+	return nil
+}
+
+// validateReserveLinks rejects an attestation_of_reserve link that does not
+// match the expected HTTP(S) URL schema. The invalid currency entry is dropped
+// rather than stored, and the sync records the validation error as toml_error
+// so the next pass can retry it.
+func validateReserveLinks(info *stellartoml.Info) error {
+	if info.Currency == nil || info.Currency.AttestationOfReserve == "" {
+		return nil
+	}
+	if err := stellartoml.ValidateReserveLink(info.Currency.AttestationOfReserve); err != nil {
+		info.Currency = nil
+		return fmt.Errorf("stellar.toml currency: invalid attestation_of_reserve: %w", err)
 	}
 	return nil
 }
