@@ -20,6 +20,36 @@ import (
 	"time"
 )
 
+// SearchAssets returns up to 20 assets whose code, issuer, SEP-1 currency name
+// or organisation name contains q, ignoring case.
+func (s *Store) SearchAssets(ctx context.Context, q string) ([]coverage.Asset, error) {
+	pattern := "%" + q + "%"
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+assetCols+`
+		FROM assets
+		WHERE code ILIKE $1
+		   OR issuer ILIKE $1
+		   OR (toml IS NOT NULL AND (
+		        toml->'currency'->>'name' ILIKE $1
+		        OR toml->>'org_name' ILIKE $1
+		   ))
+		ORDER BY code, issuer
+		LIMIT 20`, pattern)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []coverage.Asset
+	for rows.Next() {
+		a, err := scanAsset(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 var ErrNotFound = errors.New("not found")
 
 var ErrForbidden = errors.New("forbidden")
@@ -279,6 +309,62 @@ func measureQuery(op string) func() {
 }
 
 func (s *Store) Close() { s.pool.Close() }
+
+// StartMaintenance runs periodic vacuum and analyze in background goroutines
+// when their intervals are positive. Callers should cancel ctx on shutdown.
+func (s *Store) StartMaintenance(ctx context.Context, vacuumInterval, analyzeInterval time.Duration) {
+	if vacuumInterval > 0 {
+		go s.runVacuum(ctx, vacuumInterval)
+	}
+	if analyzeInterval > 0 {
+		go s.runAnalyze(ctx, analyzeInterval)
+	}
+}
+
+func (s *Store) runVacuum(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			ctxTimeout, cancel := context.WithTimeout(ctx, 30*time.Minute)
+			_ = s.Vacuum(ctxTimeout)
+			cancel()
+		}
+	}
+}
+
+func (s *Store) runAnalyze(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			ctxTimeout, cancel := context.WithTimeout(ctx, 10*time.Minute)
+			_ = s.Analyze(ctxTimeout)
+			cancel()
+		}
+	}
+}
+
+// VacuumAll runs a full database VACUUM without table restrictions. Vacuuming
+// named tables goes through Vacuum, which only accepts the retention tables.
+func (s *Store) VacuumAll(ctx context.Context) error {
+	defer measureQuery("vacuum")()
+	_, err := s.pool.Exec(ctx, "VACUUM")
+	return err
+}
+
+// Analyze runs ANALYZE on the database to update planner statistics.
+func (s *Store) Analyze(ctx context.Context) error {
+	defer measureQuery("analyze")()
+	_, err := s.pool.Exec(ctx, "ANALYZE")
+	return err
+}
 
 func (s *Store) Ping(ctx context.Context) error {
 	defer measureQuery("ping")()
@@ -940,36 +1026,6 @@ func scanAsset(row pgx.Row) (coverage.Asset, error) {
 func (s *Store) ListAssets(ctx context.Context) ([]coverage.Asset, error) {
 	defer measureQuery("list_assets")()
 	rows, err := s.pool.Query(ctx, `SELECT `+assetCols+` FROM assets ORDER BY code, issuer`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []coverage.Asset
-	for rows.Next() {
-		a, err := scanAsset(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
-}
-
-// SearchAssets returns up to 20 assets whose code, issuer, SEP-1 currency name
-// or organisation name contains q, ignoring case.
-func (s *Store) SearchAssets(ctx context.Context, q string) ([]coverage.Asset, error) {
-	pattern := "%" + q + "%"
-	rows, err := s.pool.Query(ctx, `
-		SELECT `+assetCols+`
-		FROM assets
-		WHERE code ILIKE $1
-		   OR issuer ILIKE $1
-		   OR (toml IS NOT NULL AND (
-		        toml->'currency'->>'name' ILIKE $1
-		        OR toml->>'org_name' ILIKE $1
-		   ))
-		ORDER BY code, issuer
-		LIMIT 20`, pattern)
 	if err != nil {
 		return nil, err
 	}

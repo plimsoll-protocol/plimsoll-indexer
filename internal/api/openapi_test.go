@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -57,5 +59,26 @@ func TestGeneratedOpenAPIHasEveryRoute(t *testing.T) {
 		if _, ok := operations[strings.ToLower(r.Method)]; !ok {
 			t.Fatalf("generated spec has no %s %s operation", r.Method, r.Pattern)
 		}
+	}
+}
+
+// TestServedRoutesAnswer checks that the route table the spec is generated
+// from is the one Handler mounts: a route in routes() answers through the
+// real server rather than 404ing.
+func TestServedRoutesAnswer(t *testing.T) {
+	srv := serveReader(t, &fake{}, NetworkInfo{})
+
+	resp, err := http.Get(srv.URL + "/v1/health/db")
+	if err != nil {
+		t.Fatalf("GET /v1/health/db: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /v1/health/db status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode body: %v", err)
 	}
 }
