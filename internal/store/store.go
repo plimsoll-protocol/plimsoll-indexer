@@ -1791,8 +1791,11 @@ func (s *Store) Reporters(ctx context.Context, includeDeleted bool) ([]coverage.
 	rows, err := s.pool.Query(ctx, `
 		SELECT r.address, r.role, r.name, COALESCE(r.display_name, r.name), r.website_uri, r.contact_hash,
 		       r.active, r.updated_at, r.deleted_at, r.reputation_score, r.expires_at,
+		       rs.suspended_until,
 		       COALESCE(agg.tier, 0), COALESCE(agg.asset_count, 0), COALESCE(agg.report_count, 0)
 		FROM reporters r
+		LEFT JOIN reporter_suspensions rs
+		  ON rs.address = r.address AND rs.suspended_until > now()
 		LEFT JOIN (
 		    SELECT reporter, MAX(tier) AS tier,
 		           COUNT(DISTINCT sac) AS asset_count,
@@ -1813,6 +1816,7 @@ func (s *Store) Reporters(ctx context.Context, includeDeleted bool) ([]coverage.
 		var assetCount, reportCount int64
 		if err := rows.Scan(&r.Address, &role, &r.Name, &r.DisplayName, &r.WebsiteURI, &r.ContactHash,
 			&r.Active, &r.UpdatedAt, &r.DeletedAt, &r.ReputationScore, &r.ExpiresAt,
+			&r.SuspendedUntil,
 			&tier, &assetCount, &reportCount); err != nil {
 			return nil, fmt.Errorf("scan reporter: %w", err)
 		}
