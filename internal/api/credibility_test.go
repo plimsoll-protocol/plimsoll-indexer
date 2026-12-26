@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/plimsoll-protocol/plimsoll-indexer/internal/coverage"
+	"github.com/plimsoll-protocol/plimsoll-indexer/internal/store"
 )
 
 func TestCredibilityWeightsEndpoint(t *testing.T) {
@@ -120,5 +121,32 @@ func TestAssetBondRejectsInvalidAssetAndTier(t *testing.T) {
 		if body := get(t, srv, path, want.status); body["code"] != want.code {
 			t.Errorf("%s: code = %v, want %s", path, body["code"], want.code)
 		}
+	}
+}
+
+const reporterAddr = "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7"
+
+func TestHandleReporterAssets(t *testing.T) {
+	f := newFake()
+	f.reporterList = []coverage.Reporter{{Address: reporterAddr, Role: coverage.RoleAuditor, Name: "Acme", Active: true}}
+	f.reporterAssets = map[string][]store.ReporterAssetRecord{reporterAddr: {
+		{SAC: "CCAS1", Issuer: "GISSUER1", Code: "AAA", Tier: coverage.TierAuditorSigned, ReportCount: 2, LastReportAsOf: now},
+		{SAC: "CCAS2", Issuer: "GISSUER2", Code: "BBB", Tier: coverage.TierTranscribed, ReportCount: 1, LastReportAsOf: now},
+	}}
+	srv := serverFor(f)
+	defer srv.Close()
+
+	body := get(t, srv, "/v1/reporters/"+reporterAddr+"/assets", http.StatusOK)
+	assets, ok := body["assets"].([]any)
+	if !ok || len(assets) != 2 {
+		t.Fatalf("assets = %+v, want 2", body["assets"])
+	}
+	first := assets[0].(map[string]any)
+	if first["sac"] != "CCAS1" || first["code"] != "AAA" ||
+		first["tier"] != "auditor_signed" || first["report_count"].(float64) != 2 {
+		t.Errorf("first asset = %+v", first)
+	}
+	if assets[1].(map[string]any)["sac"] != "CCAS2" {
+		t.Errorf("second asset = %+v", assets[1])
 	}
 }

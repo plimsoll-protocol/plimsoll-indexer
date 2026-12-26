@@ -1371,6 +1371,46 @@ responses:
 		},
 		{
 			Method:  "GET",
+			Pattern: "/v1/assets/{sac}/watchers",
+			Handle:  (*Server).assetWatchers,
+			Doc: `
+summary: List watchers subscribed to an asset
+operationId: getAssetWatchers
+parameters:
+  - $ref: '#/components/parameters/SAC'
+  - $ref: '#/components/parameters/Limit'
+  - name: offset
+    in: query
+    required: false
+    description: Number of watchers to skip
+    schema:
+      type: integer
+      minimum: 0
+      default: 0
+responses:
+  '200':
+    description: List of watchers subscribed to the asset
+    content:
+      application/json:
+        schema:
+          type: object
+          properties:
+            watchers:
+              type: array
+              items:
+                $ref: '#/components/schemas/Watcher'
+            next_offset:
+              type: integer
+              description: Present when another page exists; pass it as offset.
+          required:
+            - watchers
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    $ref: '#/components/responses/AssetNotFound'`,
+		},
+		{
+			Method:  "GET",
 			Pattern: "/v1/assets/{sac}/tier-breakdown",
 			Handle:  (*Server).tierBreakdown,
 			Premium: true,
@@ -2033,6 +2073,43 @@ responses:
     $ref: '#/components/responses/InvalidRequest'
   '404':
     description: The asset is not listed (asset_not_listed), or no report at this tier carries a proof (proof_not_found)
+    content:
+      application/json:
+        schema:
+          $ref: '#/components/schemas/ErrorResponse'`,
+		},
+		{
+			Method:  "GET",
+			Pattern: "/v1/reporters/{address}/assets",
+			Handle:  (*Server).reporterAssets,
+			Doc: `
+summary: List all assets a reporter covers
+operationId: listReporterAssets
+parameters:
+  - name: address
+    in: path
+    required: true
+    description: Reporter account public key
+    schema:
+      type: string
+      pattern: '^G[A-Z2-7]{55}$'
+responses:
+  '200':
+    description: Assets covered by the reporter
+    content:
+      application/json:
+        schema:
+          type: object
+          properties:
+            assets:
+              type: array
+              items:
+                $ref: '#/components/schemas/ReporterAsset'
+          required: [assets]
+  '400':
+    $ref: '#/components/responses/InvalidRequest'
+  '404':
+    description: Reporter not found
     content:
       application/json:
         schema:

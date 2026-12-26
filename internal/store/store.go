@@ -3053,3 +3053,9 @@ func (s *Store) GetStats(ctx context.Context) (ProtocolStats, error) {
 	`).Scan(&stats.TotalAssets, &stats.TotalReporters, &stats.TotalReports)
 	return stats, err
 }
+
+// GetAssetWatchers lists the addresses watching sac. The watcher table is not
+// populated yet, so it reports none.
+func (s *Store) GetAssetWatchers(ctx context.Context, sac string, limit, offset int) ([]any, error) {
+	return []any{}, nil
+}

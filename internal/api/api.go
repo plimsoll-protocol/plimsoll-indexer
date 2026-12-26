@@ -89,6 +89,8 @@ type Reader interface {
 	GetVault(ctx context.Context, sac string) (coverage.Vault, error)
 	LatestIssuerToml(ctx context.Context, issuer string) (coverage.IssuerTomlSnapshot, error)
 	ReporterReports(ctx context.Context, address string) ([]store.ReporterReportRow, error)
+	ReporterAssets(ctx context.Context, address string) ([]store.ReporterAssetRecord, error)
+	GetAssetWatchers(ctx context.Context, sac string, limit, offset int) ([]any, error)
 }
 
 // CoverageWebhookStore is what the API needs to manage coverage threshold
@@ -651,7 +653,8 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		body["last_event_at"] = p.EventAt.UTC()
 		body["last_event_age_seconds"] = int64(s.Now().Sub(p.EventAt).Seconds())
 	}
-	writeJSON(w, http.StatusOK, body)
+	// ?fields=a,b trims the response to the named keys (#343).
+	writeJSON(w, http.StatusOK, filterFields(body, r))
 }
 
 // metrics serves the Prometheus figures: the gauges the workers publish, such

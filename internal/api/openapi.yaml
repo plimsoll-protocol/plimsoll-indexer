@@ -1246,6 +1246,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /v1/assets/{sac}/watchers:
+    get:
+      deprecated: true
+      summary: List watchers subscribed to an asset
+      operationId: getAssetWatchers
+      parameters:
+        - $ref: '#/components/parameters/SAC'
+        - $ref: '#/components/parameters/Limit'
+        - name: offset
+          in: query
+          required: false
+          description: Number of watchers to skip
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: List of watchers subscribed to the asset
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  watchers:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Watcher'
+                  next_offset:
+                    type: integer
+                    description: Present when another page exists; pass it as offset.
+                required:
+                  - watchers
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '404':
+          $ref: '#/components/responses/AssetNotFound'
   /v1/assets/{sac}/tier-breakdown:
     get:
       deprecated: true
@@ -1858,6 +1895,40 @@ paths:
           $ref: '#/components/responses/InvalidRequest'
         '404':
           description: The asset is not listed (asset_not_listed), or no report at this tier carries a proof (proof_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/reporters/{address}/assets:
+    get:
+      deprecated: true
+      summary: List all assets a reporter covers
+      operationId: listReporterAssets
+      parameters:
+        - name: address
+          in: path
+          required: true
+          description: Reporter account public key
+          schema:
+            type: string
+            pattern: '^G[A-Z2-7]{55}$'
+      responses:
+        '200':
+          description: Assets covered by the reporter
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assets:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ReporterAsset'
+                required: [assets]
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '404':
+          description: Reporter not found
           content:
             application/json:
               schema:
@@ -3885,6 +3956,42 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /v2/assets/{sac}/watchers:
+    get:
+      summary: List watchers subscribed to an asset
+      operationId: getAssetWatchers
+      parameters:
+        - $ref: '#/components/parameters/SAC'
+        - $ref: '#/components/parameters/Limit'
+        - name: offset
+          in: query
+          required: false
+          description: Number of watchers to skip
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: List of watchers subscribed to the asset
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  watchers:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Watcher'
+                  next_offset:
+                    type: integer
+                    description: Present when another page exists; pass it as offset.
+                required:
+                  - watchers
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '404':
+          $ref: '#/components/responses/AssetNotFound'
   /v2/assets/{sac}/tier-breakdown:
     get:
       summary: Get each reporter's contribution to each tier of an asset's reserve evidence
@@ -4481,6 +4588,39 @@ paths:
           $ref: '#/components/responses/InvalidRequest'
         '404':
           description: The asset is not listed (asset_not_listed), or no report at this tier carries a proof (proof_not_found)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v2/reporters/{address}/assets:
+    get:
+      summary: List all assets a reporter covers
+      operationId: listReporterAssets
+      parameters:
+        - name: address
+          in: path
+          required: true
+          description: Reporter account public key
+          schema:
+            type: string
+            pattern: '^G[A-Z2-7]{55}$'
+      responses:
+        '200':
+          description: Assets covered by the reporter
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assets:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ReporterAsset'
+                required: [assets]
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '404':
+          description: Reporter not found
           content:
             application/json:
               schema:
@@ -5569,6 +5709,19 @@ components:
     NotModified:
       description: The representation named by If-None-Match is still current. No response body.
   schemas:
+    Watcher:
+      type: object
+      properties:
+        address:
+          type: string
+          pattern: '^[GC][A-Z2-7]{55}$'
+        subscribed_at:
+          type: string
+          format: date-time
+        ledger:
+          type: integer
+          minimum: 0
+      required: [address, subscribed_at, ledger]
     BuildInfo:
       type: object
       properties:

@@ -116,6 +116,19 @@ responses:
   NotModified:
     description: The representation named by If-None-Match is still current. No response body.
 schemas:
+  Watcher:
+    type: object
+    properties:
+      address:
+        type: string
+        pattern: '^[GC][A-Z2-7]{55}$'
+      subscribed_at:
+        type: string
+        format: date-time
+      ledger:
+        type: integer
+        minimum: 0
+    required: [address, subscribed_at, ledger]
   BuildInfo:
     type: object
     properties:

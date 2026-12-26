@@ -77,6 +77,10 @@ type fake struct {
 	codeEpochs         map[string][]store.CodeEpoch
 	reporterReports    map[string][]store.ReporterReportRow
 	reporterReportsErr error
+	reporterAssets     map[string][]store.ReporterAssetRecord
+	reporterAssetsErr  error
+	assetWatchers      []any
+	assetWatchersErr   error
 	tierHistory        map[string][]coverage.Report
 	stats              store.Stats
 	// reporterList replaces the default reporter when set.
@@ -535,6 +539,14 @@ func (f *fake) LatestIssuerToml(_ context.Context, issuer string) (coverage.Issu
 
 func (f *fake) ReporterReports(_ context.Context, address string) ([]store.ReporterReportRow, error) {
 	return f.reporterReports[address], f.reporterReportsErr
+}
+
+func (f *fake) ReporterAssets(_ context.Context, address string) ([]store.ReporterAssetRecord, error) {
+	return f.reporterAssets[address], f.reporterAssetsErr
+}
+
+func (f *fake) GetAssetWatchers(_ context.Context, _ string, _, _ int) ([]any, error) {
+	return f.assetWatchers, f.assetWatchersErr
 }
 
 type webhookManagerFake struct {
