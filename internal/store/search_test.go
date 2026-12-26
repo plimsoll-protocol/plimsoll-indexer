@@ -13,12 +13,14 @@ func TestFullTextSearch(t *testing.T) {
 	ctx := context.Background()
 
 	// Insert dummy asset and reporter to test search queries
-	_, err := s.pool.Exec(ctx, `INSERT INTO assets (code, issuer, sac, ledger, tx_hash) VALUES ('USDC', 'GISSUER...', 'GSAC...', 100, 'hash1') ON CONFLICT DO NOTHING`)
+	_, err := s.pool.Exec(ctx, `INSERT INTO assets (sac, code, issuer, listed_ledger, listed_at, event_id)
+		VALUES ('CSAC1', 'USDC', 'GISSUER1', 100, now(), 'evt-search-1') ON CONFLICT DO NOTHING`)
 	if err != nil {
 		t.Fatalf("insert asset: %v", err)
 	}
 
-	_, err = s.pool.Exec(ctx, `INSERT INTO reporters (sym, reporter, role, name, ledger, tx_hash) VALUES ('USDC', 'GREPORTER...', 1, 'ACME Trust', 100, 'hash2') ON CONFLICT DO NOTHING`)
+	_, err = s.pool.Exec(ctx, `INSERT INTO reporters (address, role, name, active, updated_ledger, updated_at)
+		VALUES ('GREPORTER1', 1, 'ACME Trust', true, 100, now()) ON CONFLICT DO NOTHING`)
 	if err != nil {
 		t.Fatalf("insert reporter: %v", err)
 	}

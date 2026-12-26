@@ -50,7 +50,7 @@ func (s *Store) SearchReporters(ctx context.Context, query string, limit int) ([
 		limit = 50
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT reporter, name
+		SELECT address, name
 		FROM reporters
 		WHERE search_vector @@ plainto_tsquery('english', $1)
 		ORDER BY ts_rank(search_vector, plainto_tsquery('english', $1)) DESC
