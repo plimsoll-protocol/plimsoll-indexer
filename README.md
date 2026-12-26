@@ -429,6 +429,23 @@ progress every 1 000 ledgers. `--dry-run` prints the row counts without
 deleting anything. Reporters are current state rather than an event log, so
 the replay updates them idempotently instead of deleting them.
 
+### Chain reorganizations
+
+Stellar ledgers are final, but the chain behind an RPC URL can still change: a
+testnet reset, or a node restored from the wrong archive. Ingestion stores the
+hashes of ledgers it has passed and compares them with every RPC endpoint when
+events arrive and at least once per `REORG_CHECK_INTERVAL`. If a ledger has
+been replaced, everything indexed after the last ledger both chains share is
+rolled back in one transaction and read again from RPC.
+
+Because that deletes data, it happens only when the same mismatch is seen twice
+at least 10 seconds apart, no endpoint still serves the indexed chain, and the
+common ledger is within `REORG_MAX_DEPTH` ledgers (720, about an hour).
+Otherwise ingestion pauses, logs the reason and deletes nothing; see the
+[runbook](docs/runbook.md#common-procedures). `REORG_MAX_DEPTH=0` turns the
+check off. Frames already sent on `/v1/events` cannot be recalled; the replaced
+ledgers' events are sent as new ones.
+
 ### Retention
 
 `RETENTION_DAYS` defaults to `365`; `0` keeps history forever. The nightly
@@ -522,6 +539,19 @@ secret of an account registered in the reporter registry with the
 go test ./...
 ```
 
+### Load testing
+
+`go test ./internal/api -run TestThousandConcurrentRequests -v` puts 1000
+requests in the API at the same moment, on a real Postgres, and checks every
+answer. To measure an instance you operate:
+
+```bash
+go run ./cmd/loadtest -url http://localhost:8080 -concurrency 1000 -requests 10000 -max-p99 2s
+```
+
+It prints latency percentiles, throughput and failures, and exits 1 when more
+than `-max-failed` of the requests fail or p99 is above `-max-p99`.
+
 ### Linting
 
 CI runs two complementary Go static analyzers on every pull request:
@@ -547,6 +577,21 @@ Every variable is documented in [.env.example](.env.example). Required:
 `DATABASE_URL`, `COVERAGE_LEDGER_ID`, `REPORTER_REGISTRY_ID`. A `.env.local`
 file in the working directory is applied over the environment (see
 [Quick start](#quick-start)); set `GO_ENV=production` to disable it.
+
+`CONFIG_PROFILE` selects defaults for an environment: `dev`, `staging` or
+`prod`. A variable that is set always wins over the profile, and without a
+profile nothing changes.
+
+| Default | none | `dev` | `staging` | `prod` |
+| --- | --- | --- | --- | --- |
+| `ENVIRONMENT` | `development` | `development` | `staging` | `production` |
+| `LOG_LEVEL` | `info` | `debug` | `info` | `info` |
+| `METRICS_ENABLED` | `false` | `true` | `true` | `true` |
+| `ENABLE_GRAPHQL` | `false` | `true` | `true` | `false` |
+| `RETENTION_DAYS` | `365` | `30` | `90` | `365` |
+
+`prod` also ignores `.env.local`, and the indexer refuses to start if `NETWORK`
+is not set or `ENVIRONMENT` is anything but `production`.
 
 The poster secret and the database password can come from a secrets backend
 instead of the environment. Set `SECRETS_PROVIDER=ssm` (AWS Systems Manager

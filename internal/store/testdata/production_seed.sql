@@ -97,4 +97,8 @@ INSERT INTO asset_tags (sac, tags, updated_ledger, updated_at, event_id) VALUES
 INSERT INTO anomaly_email_runs (window_end, window_start, status, attempts, locked_until, provider, recipients, anomalies, message_id, started_at, finished_at) VALUES
     ('2026-10-02T08:00:00Z', '2026-10-01T08:00:00Z', 'sent', 1, '2026-10-02T08:05:00Z', 'sendgrid', 2, 3, 'msg-1', '2026-10-02T08:00:01Z', '2026-10-02T08:00:03Z');
 
+INSERT INTO ledger_checkpoints (ledger, hash, closed_at) VALUES (121, 'ledger-hash-121', '2026-10-02T04:00:05Z');
+INSERT INTO chain_reorgs (ancestor_ledger, checkpoint_ledger, old_hash, new_hash, raw_events, assets, supply_snapshots, reserve_reports)
+    VALUES (90, 95, 'old-hash-95', 'new-hash-95', 1, 0, 1, 0);
+
 REFRESH MATERIALIZED VIEW latest_coverage;

@@ -81,6 +81,31 @@ var HTTPRequestDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 	Buckets:   prometheus.DefBuckets,
 }, []string{"path", "status"})
 
+// ReorgsTotal counts the chain reorganizations that were rolled back.
+var ReorgsTotal = prometheus.NewCounter(prometheus.CounterOpts{
+	Namespace: "plimsoll",
+	Subsystem: "reorg",
+	Name:      "rollbacks_total",
+	Help:      "Total number of chain reorganizations rolled back.",
+})
+
+// ReorgDepthLedgers is how many ledgers the last rollback undid.
+var ReorgDepthLedgers = prometheus.NewGauge(prometheus.GaugeOpts{
+	Namespace: "plimsoll",
+	Subsystem: "reorg",
+	Name:      "last_depth_ledgers",
+	Help:      "Ledgers undone by the most recent rollback.",
+})
+
+// ReorgIngestPaused is 1 while ingestion is paused because RPC does not serve
+// the indexed chain.
+var ReorgIngestPaused = prometheus.NewGauge(prometheus.GaugeOpts{
+	Namespace: "plimsoll",
+	Subsystem: "reorg",
+	Name:      "ingest_paused",
+	Help:      "1 while ingestion is paused because RPC does not serve the indexed chain.",
+})
+
 func init() {
 	register(
 		IngestLagLedgers,
@@ -91,6 +116,9 @@ func init() {
 		EventsIngestedTotal,
 		IngestLastEventAgeSeconds,
 		HTTPRequestDuration,
+		ReorgsTotal,
+		ReorgDepthLedgers,
+		ReorgIngestPaused,
 	)
 }
 

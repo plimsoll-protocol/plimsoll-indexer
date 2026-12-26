@@ -87,7 +87,8 @@ func main() {
 		Ingest:  cfg.LogLevelIngest,
 	})
 	build := buildinfo.Get()
-	loggers.base.Info("starting plimsoll-indexer", "version", build.Version, "commit", build.Commit, "go", build.Go)
+	loggers.base.Info("starting plimsoll-indexer", "version", build.Version, "commit", build.Commit, "go", build.Go,
+		"profile", cfg.Profile, "environment", cfg.Environment, "network", cfg.Network)
 	if cfg.MultiNetwork {
 		if err := runMultiNetwork(cfg, build, loggers); err != nil {
 			loggers.base.Error("multi-network indexer stopped", "err", err)
@@ -107,6 +108,13 @@ const backupCheckInterval = 15 * time.Minute
 func runMultiNetwork(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) error {
 	log := loggers.base
 	log.Info("starting multi-network indexer", "version", build.Version)
+	// Both networks write to one database, and ledger checkpoints do not say
+	// which network they belong to: each guard would take the other network's
+	// ledgers for a replaced chain and roll them back.
+	if cfg.ReorgMaxDepth > 0 {
+		log.Warn("reorg detection is not supported with several networks in one database; disabling it")
+		cfg.ReorgMaxDepth = 0
+	}
 
 	testnetCfg := cfg
 	testnetCfg.RPCURL = cfg.TestnetRPCURL
@@ -263,12 +271,14 @@ func run(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) err
 	// along the list and the drift monitor compares the endpoints.
 	rpcClients := make([]worker.EventSource, 0, len(cfg.RPCURLs))
 	rpcEndpoints := make(map[string]worker.LedgerSource, len(cfg.RPCURLs))
+	rpcLedgers := make([]worker.LedgerHashSource, 0, len(cfg.RPCURLs))
 	var rpc *rpcclient.Client
 	for _, url := range cfg.RPCURLs {
 		client := rpcclient.NewClient(url, rpcHTTP)
 		defer client.Close()
 		rpcClients = append(rpcClients, client)
 		rpcEndpoints[url] = client
+		rpcLedgers = append(rpcLedgers, client)
 		if rpc == nil {
 			rpc = client
 		}
@@ -329,6 +339,21 @@ func run(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) err
 
 	// Ingest once before the other jobs start, so they see the listed assets.
 	ingestLog := loggers.ingest.With("job", "ingest")
+	// Shared by both ingest loops: a rollback must not race either of them.
+	var reorgGuard *worker.ReorgGuard
+	if cfg.ReorgMaxDepth > 0 {
+		reorgGuard = &worker.ReorgGuard{
+			Sources:  rpcLedgers,
+			URLs:     cfg.RPCURLs,
+			Store:    db,
+			MaxDepth: cfg.ReorgMaxDepth,
+			Interval: cfg.ReorgCheckInterval,
+			Log:      loggers.ingest.With("job", "reorg"),
+			Now:      time.Now,
+		}
+	} else {
+		ingestLog.Info("reorg detection disabled")
+	}
 	if !cfg.EventFilter.All() {
 		ingestLog.Info("event filter enabled", "event_types", cfg.EventFilter.Names())
 	}
@@ -345,6 +370,7 @@ func run(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) err
 		Events:                 cfg.EventFilter,
 		BatchSize:              cfg.IngestBatchSize,
 		Log:                    ingestLog,
+		Guard:                  reorgGuard,
 	}
 	if observations != nil {
 		ingester.Metrics = observations
@@ -372,6 +398,7 @@ func run(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) err
 		Events:           cfg.EventFilter,
 		BatchSize:        cfg.IngestBatchSize,
 		Log:              reportersLog,
+		Guard:            reorgGuard,
 	}
 	if err := reporterIngester.RunReporters(ctx); err != nil {
 		reportersLog.Error("initial reporter ingest failed", "err", err)

@@ -53,6 +53,8 @@ var Presets = map[string]Preset{
 }
 
 type Config struct {
+	// Profile is the CONFIG_PROFILE in effect, empty when none is selected.
+	Profile string
 	// Network is the preset name the defaults below came from.
 	Network                string
 	Networks               []string
@@ -202,6 +204,14 @@ type Config struct {
 	// registration reaches /v1/reporters within about one ledger (roughly 5s)
 	// instead of waiting for the next reconcile pass.
 	ReporterInterval time.Duration
+
+	// ReorgMaxDepth is how many ledgers ingestion may roll back on its own when
+	// RPC serves a different chain than the one indexed. Zero turns the check
+	// off.
+	ReorgMaxDepth uint32
+	// ReorgCheckInterval is how often the chain is checked while no events
+	// arrive.
+	ReorgCheckInterval time.Duration
 
 	// RedisURL enables the optional Redis cache for hot coverage reads. Empty
 	// keeps the cache off. RedisCacheTTL bounds how long an entry lives before
@@ -414,7 +424,8 @@ func Load() (Config, error) {
 }
 
 // Validate reads the environment and checks every variable the indexer reads.
-// Apart from the local .env.local overlay (skipped when GO_ENV=production) and
+// Apart from the local .env.local overlay (skipped when GO_ENV=production or
+// CONFIG_PROFILE=prod) and
 // SUPPLY_POSTER_SECRET_FILE it performs no I/O, so callers can inspect and
 // print the Report before touching the database or network. The returned Config
 // holds every value that could be parsed, even when the report contains errors.
@@ -422,6 +433,12 @@ func Validate() (Config, Report) {
 	var rep Report
 	if err := loadEnvLocal(); err != nil {
 		rep.fail(rep.add(envLocalPath, "KEY=VALUE file", "", false, false), err)
+	}
+
+	profile, profileErr := currentProfile()
+	profileField := rep.add("CONFIG_PROFILE", "enum: dev | staging | prod", os.Getenv("CONFIG_PROFILE"), false, false)
+	if profileErr != nil {
+		rep.fail(profileField, profileErr)
 	}
 
 	rawNetwork := envOr("NETWORK", "testnet")
@@ -444,6 +461,7 @@ func Validate() (Config, Report) {
 	levels := LoadLogLevels()
 
 	c := Config{
+		Profile:                         profile.Name,
 		Network:                         primaryNetwork,
 		Networks:                        networks,
 		DatabaseURL:                     os.Getenv("DATABASE_URL"),
@@ -469,7 +487,7 @@ func Validate() (Config, Report) {
 		LogLevelAPI:                     levels.API,
 		LogLevelWorker:                  levels.Worker,
 		LogLevelIngest:                  levels.Ingest,
-		Environment:                     strings.ToLower(envOr("ENVIRONMENT", envOr("APP_ENV", "development"))),
+		Environment:                     strings.ToLower(envOr("ENVIRONMENT", envOr("APP_ENV", profile.envOr("ENVIRONMENT", "development")))),
 		KeepAwakeURL:                    keepAwakeURL(os.Getenv("KEEP_AWAKE_URL"), os.Getenv("RENDER_EXTERNAL_URL")),
 		RedisURL:                        strings.TrimSpace(os.Getenv("REDIS_URL")),
 	}
@@ -481,6 +499,9 @@ func Validate() (Config, Report) {
 		if _, ok := Presets[n]; !ok {
 			rep.fail(i, fmt.Errorf("NETWORK %q is not one of testnet, mainnet, standalone", n))
 		}
+	}
+	for _, err := range profile.checkStrict(c) {
+		rep.fail(profileField, err)
 	}
 
 	i = rep.add("DATABASE_URL", "Postgres URL", c.DatabaseURL, true, true)
@@ -575,6 +596,15 @@ func Validate() (Config, Report) {
 		rep.fail(i, errors.New("INGEST_WORKERS must be a positive integer"))
 	} else {
 		c.IngestWorkers = workers
+	}
+
+	depthValue := envOr("REORG_MAX_DEPTH", "720")
+	i = rep.add("REORG_MAX_DEPTH", "uint32; 0 disables the check", depthValue, false, false)
+	depth, err := strconv.ParseUint(depthValue, 10, 32)
+	if err != nil {
+		rep.fail(i, fmt.Errorf("REORG_MAX_DEPTH %q is not a uint32", depthValue))
+	} else {
+		c.ReorgMaxDepth = uint32(depth)
 	}
 
 	batchValue := envOr("INGEST_BATCH_SIZE", "200")
@@ -674,7 +704,7 @@ func Validate() (Config, Report) {
 		c.EventDLQMaxAttempts = dlqAttempts
 	}
 
-	retentionValue := envOr("RETENTION_DAYS", "365")
+	retentionValue := profile.envOr("RETENTION_DAYS", "365")
 	i = rep.add("RETENTION_DAYS", "non-negative integer", retentionValue, false, false)
 	retention, err := strconv.Atoi(retentionValue)
 	if err != nil || retention < 0 {
@@ -748,7 +778,7 @@ func Validate() (Config, Report) {
 		{"API_KEY_AUTH_ENABLED", false, &c.APIKeyAuthEnabled},
 	}
 	for _, f := range bools {
-		value := envOr(f.name, strconv.FormatBool(f.def))
+		value := profile.envOr(f.name, strconv.FormatBool(f.def))
 		i := rep.add(f.name, "boolean", value, false, false)
 		enabled, err := strconv.ParseBool(value)
 		if err != nil {
@@ -1006,6 +1036,7 @@ func (c *Config) loadDurations(rep *Report) {
 		{name: "WEBHOOK_INTERVAL", def: "1m", dst: &c.WebhookInterval},
 		{name: "KEEP_AWAKE_INTERVAL", def: "10m", dst: &c.KeepAwakeInterval, external: true},
 		{name: "REPORTER_INTERVAL", def: "5s", dst: &c.ReporterInterval},
+		{name: "REORG_CHECK_INTERVAL", def: "1m", dst: &c.ReorgCheckInterval, external: true},
 		{name: "HTTP_KEEPALIVE_TIMEOUT", def: "90s", dst: &c.HTTPKeepAlive},
 		{name: "REPORTER_STALE_THRESHOLD", def: "720h", dst: &c.ReporterStaleThreshold, zeroDisables: true},
 		{name: "REPORTER_SCORE_INTERVAL", def: "1h", dst: &c.ReporterScoreInterval},
@@ -1310,6 +1341,7 @@ func (c *Config) ResolveSecrets(ctx context.Context, p secrets.Provider) error {
 // credentials were supplied, never their values.
 func (c Config) LogValue() slog.Value {
 	return slog.GroupValue(
+		slog.String("profile", c.Profile),
 		slog.String("network", c.Network),
 		slog.String("secrets_provider", c.SecretsProvider),
 		slog.Bool("poster_secret_set", c.PosterSecret != ""),
@@ -1461,7 +1493,9 @@ type LogLevels struct {
 // (LOG_LEVEL_API, LOG_LEVEL_WORKER, LOG_LEVEL_INGEST) from the environment.
 // Unset or empty component variables fall back to LOG_LEVEL.
 func LoadLogLevels() LogLevels {
-	def := envOr("LOG_LEVEL", "info")
+	// An unknown profile is reported by Validate; it has no defaults here.
+	profile, _ := currentProfile()
+	def := profile.envOr("LOG_LEVEL", "info")
 	return LogLevels{
 		Default: def,
 		API:     envOr("LOG_LEVEL_API", def),

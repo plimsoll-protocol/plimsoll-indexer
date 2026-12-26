@@ -566,15 +566,23 @@ func (s *Store) ReplayRawEvents(ctx context.Context, batchSize int, filter sorob
 // rawEventsAfter returns up to limit raw events with ids after the given one,
 // in id order. RPC event ids are zero-padded, so id order is chain order.
 func (s *Store) rawEventsAfter(ctx context.Context, after string, limit int) ([]soroban.RawEvent, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT e.id, e.contract, e.ledger, e.closed_at, e.tx_hash,
-		       p.topics_xdr, p.value_xdr, e.protocol_version
-		FROM raw_events e
-		JOIN raw_event_payloads p ON p.id = e.payload_id
+	rows, err := s.pool.Query(ctx, selectRawEvents+`
 		WHERE e.id > $1 ORDER BY e.id LIMIT $2`, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read raw events: %w", err)
 	}
+	return scanRawEvents(rows)
+}
+
+// selectRawEvents reads raw events (e) with their payloads (p), in the columns
+// scanRawEvents expects.
+const selectRawEvents = `
+	SELECT e.id, e.contract, e.ledger, e.closed_at, e.tx_hash,
+	       p.topics_xdr, p.value_xdr, e.protocol_version
+	FROM raw_events e
+	JOIN raw_event_payloads p ON p.id = e.payload_id`
+
+func scanRawEvents(rows pgx.Rows) ([]soroban.RawEvent, error) {
 	defer rows.Close()
 	var out []soroban.RawEvent
 	for rows.Next() {
@@ -2736,6 +2744,12 @@ func (s *Store) DeleteEventsFromLedger(ctx context.Context, from uint32) (Reinde
 		return out, fmt.Errorf("delete assets: %w", err)
 	}
 	out.Assets = tag.RowsAffected()
+
+	// The operator asked for these ledgers to be read again, whatever chain
+	// they are on now, so their old hashes must not stop ingestion.
+	if _, err := tx.Exec(ctx, `DELETE FROM ledger_checkpoints WHERE ledger >= $1`, int64(from)); err != nil {
+		return out, fmt.Errorf("delete ledger checkpoints: %w", err)
+	}
 
 	if _, err := tx.Exec(ctx, `REFRESH MATERIALIZED VIEW latest_coverage`); err != nil {
 		return out, fmt.Errorf("refresh latest_coverage after reindex delete: %w", err)

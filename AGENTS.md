@@ -18,14 +18,16 @@ tested code. No placeholders.
 ```
 cmd/plimsoll-indexer/   wiring: config → store → workers → HTTP server
 cmd/devdb/              embedded Postgres for local runs
-internal/config/        env loading
+cmd/loadtest/           load test against a running instance
+internal/config/        env loading, CONFIG_PROFILE defaults (profile.go)
 internal/horizon/       supply breakdown from /assets; canonical JSON + sha256
 internal/stellartoml/   SEP-1 fetch and parse
 internal/soroban/       ScVal helpers, event decoder, simulate→sign→send invoker
 internal/coverage/      data model + the contract's selection and bps rules
 internal/store/         migrations/NNNN_*.sql (applied once each, in order) + queries; raw_events + replay
 internal/backup/        S3-compatible bucket the database backups go to
-internal/worker/        ingest.go, poster.go, toml.go, backup.go, partitions.go
+internal/worker/        ingest.go, reorg.go, poster.go, toml.go, backup.go, partitions.go
+internal/loadtest/      concurrent request runner behind cmd/loadtest and the API load test
 internal/api/           HTTP handlers (Go 1.22 mux patterns)
 ```
 
@@ -68,6 +70,8 @@ and the `contract_code` job reads the live instance once per epoch. It is
   byte-for-byte.
 - `internal/coverage` must give the same answer as the contract's `coverage()`.
 - Amounts: `*big.Int` ↔ `NUMERIC(40,0)` ↔ JSON strings. No floats.
+- Every loop that ingests events runs under the shared `worker.ReorgGuard`. A new
+  table filled from events must be undone in `store.RollbackReorg`.
 - Errors are wrapped with context (`fmt.Errorf("...: %w", err)`); logging is
   `log/slog` key/value.
 - Timestamps leave the API in UTC.

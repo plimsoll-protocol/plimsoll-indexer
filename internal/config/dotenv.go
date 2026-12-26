@@ -23,8 +23,12 @@ const (
 // loadEnvLocal overlays .env.local on the process environment. The file is a
 // development convenience: it lets a developer override values sourced from
 // .env without editing the committed .env.example. It is ignored entirely when
-// GO_ENV=production so a stray file cannot change a deployment.
+// GO_ENV=production or CONFIG_PROFILE=prod, so a stray file cannot change a
+// deployment.
 func loadEnvLocal() error {
+	if p, err := currentProfile(); err == nil && p.Name == ProfileProd {
+		return nil
+	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("GO_ENV")), "production") {
 		return nil
 	}

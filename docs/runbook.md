@@ -80,6 +80,9 @@ documented below and prints a table of variable, expected type, current value
 | `PORT` | `8080` | |
 | `CORS_ORIGINS` | `*` | Comma-separated allowed browser origins (`scheme://host[:port]`), or `*` for any origin. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. Logs are JSON on stdout. |
+| `CONFIG_PROFILE` | empty | `dev`, `staging` or `prod`: defaults for `ENVIRONMENT`, `LOG_LEVEL`, `METRICS_ENABLED`, `ENABLE_GRAPHQL` and `RETENTION_DAYS`. Moving to a profile with a shorter `RETENTION_DAYS` deletes older history on the next nightly run. |
+| `REORG_MAX_DEPTH` | `720` | Most ledgers ingestion may roll back by itself when RPC serves another chain. `0` turns the check off. |
+| `REORG_CHECK_INTERVAL` | `1m` | How often the chain is checked while no events arrive. Each check reads about 0.5 MB per RPC endpoint. |
 | `GO_ENV` | empty | `production` disables the local `.env.local` overlay. Set it on every deployed instance. |
 | `LOG_LEVEL_API` | `LOG_LEVEL` | Log level override for the HTTP API server. Reloaded on `SIGHUP`. |
 | `LOG_LEVEL_WORKER` | `LOG_LEVEL` | Log level override for background workers (`reconcile`, `toml`, `poster`, `keepawake`). Reloaded on `SIGHUP`. |
@@ -264,6 +267,8 @@ Logs are JSON (`log/slog`). Key messages:
 | warn | `ingest cursor is older than RPC retention...` | Ingestion was down longer than RPC's ~7 days. Events in the gap are gone from RPC; the reconciler repairs the latest state. |
 | warn | `start ledger is outside RPC retention` | `START_LEDGER` is too old and was clamped. |
 | warn | `rpc node is rate limiting; backing off` (`attempt`, `wait`) | The RPC node answered `429 Too Many Requests`. The request is retried after `Retry-After` when the node sends it, otherwise after a delay that doubles per attempt. Frequent entries mean the node's limit is too low for the ingest interval. |
+| warn | `chain reorganization: rolled back` (`common_ledger`, `depth`) | RPC serves a chain that replaced ledgers already indexed. Everything after `common_ledger` was undone and is being read again. Also recorded in the `chain_reorgs` table and counted by `plimsoll_reorg_rollbacks_total`. |
+| error | `job failed` with `rpc serves a different chain than the one indexed` | Ingestion is paused and nothing was deleted (`plimsoll_reorg_ingest_paused` is 1). See "Ingestion paused by a chain mismatch" below. |
 | warn | `reporter report is stale` (`reporter`, `age`) | An active reporter's latest report date is older than `REPORTER_STALE_THRESHOLD`. |
 | warn | `recovered a supply snapshot / reserve report from contract state...` | The reconciler filled a gap. Rows are marked `"source": "chain"` with no `tx_hash`. |
 | info | `coverage below webhook threshold` (`webhook_id`, `sac`, `bps`, `min_bps`) | A registered alert fired. |
@@ -313,6 +318,20 @@ request for the same view while one runs answers `409`.
    `REPORTER_REGISTRY_ID` match the deployment (`/v1/network`).
 3. Confirm the poster is running, because a healthy poster is what raises new
    `supply_posted` events; a read-only instance can legitimately see none.
+
+**Ingestion paused by a chain mismatch.** The message says which case it is:
+
+- `checking again before rolling back`: wait; it resolves within seconds.
+- `still has the indexed chain` or `disagree about ledger`: the RPC endpoints are
+  on different chains. Remove the wrong one from `RPC_URLS` /
+  `STELLAR_RPC_URLS` and restart.
+- `no common ledger` or `the network was reset`: the chain was replaced further
+  back than `REORG_MAX_DEPTH`. After a network reset the contracts are gone too:
+  deploy them again and start with an empty database. If the contracts are still
+  there, raise `REORG_MAX_DEPTH` (it only helps while older checkpoints are
+  stored).
+
+The API keeps serving what was indexed while ingestion is paused.
 
 **Supply snapshot stale.** Posting needs `SUPPLY_POSTER_SECRET`, a funded
 account and a ledger above the last snapshot (the poster never posts at or below
