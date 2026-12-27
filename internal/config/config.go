@@ -155,6 +155,9 @@ type Config struct {
 	CoverageGapLedgers uint32
 	IngestInterval     time.Duration
 	PostInterval       time.Duration
+	// MaterializedViewRefreshInterval periodically rebuilds latest_coverage
+	// outside the event write path. Zero disables scheduled refreshes.
+	MaterializedViewRefreshInterval time.Duration
 	// ReconcileInterval is how often contract state is read back to repair
 	// what event ingestion missed. Each pass is a handful of simulations per
 	// asset, so it can be infrequent.
@@ -1034,6 +1037,7 @@ func (c *Config) loadDurations(rep *Report) {
 	}{
 		{name: "INGEST_INTERVAL", def: "10s", dst: &c.IngestInterval, external: true},
 		{name: "POST_INTERVAL", def: "15m", dst: &c.PostInterval, external: true},
+		{name: "MATERIALIZED_VIEW_REFRESH_INTERVAL", def: "0", dst: &c.MaterializedViewRefreshInterval, zeroDisables: true},
 		{name: "RECONCILE_INTERVAL", def: "15m", dst: &c.ReconcileInterval, external: true, zeroDisables: true},
 		{name: "VACUUM_INTERVAL", def: "0s", dst: &c.VacuumInterval, external: true, zeroDisables: true},
 		{name: "ANALYZE_INTERVAL", def: "0s", dst: &c.AnalyzeInterval, external: true, zeroDisables: true},

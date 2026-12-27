@@ -81,6 +81,7 @@ func setBase(t *testing.T) {
 		"CONFIG_PROFILE", "ENVIRONMENT", "APP_ENV", "GO_ENV", "RETENTION_DAYS", "ENABLE_GRAPHQL",
 		"NETWORK", "STELLAR_RPC_URL", "RPC_URL", "RPC_URLS", "STELLAR_RPC_URLS",
 		"HORIZON_URL", "STELLAR_NETWORK_PASSPHRASE",
+		"MATERIALIZED_VIEW_REFRESH_INTERVAL",
 		"WEBHOOK_ADMIN_TOKEN", "WEBHOOK_API_KEYS", "WEBHOOK_ENCRYPTION_KEY", "WEBHOOK_SIGNING_SECRET",
 		"SECRETS_PROVIDER", "SUPPLY_POSTER_SECRET", "SUPPLY_POSTER_SECRET_FILE",
 		"SUPPLY_POSTER_SECRET_NAME", "DATABASE_PASSWORD_SECRET_NAME",
@@ -402,6 +403,9 @@ func TestLoadDefaults(t *testing.T) {
 	if got.ReconcileInterval.String() != "15m0s" {
 		t.Errorf("ReconcileInterval = %v, want 15m0s", got.ReconcileInterval)
 	}
+	if got.MaterializedViewRefreshInterval != 0 {
+		t.Errorf("MaterializedViewRefreshInterval = %v, want 0", got.MaterializedViewRefreshInterval)
+	}
 	if got.RepostAfter.String() != "6h0m0s" {
 		t.Errorf("RepostAfter = %v, want 6h0m0s", got.RepostAfter)
 	}
@@ -554,6 +558,7 @@ func TestLoadBadDurations(t *testing.T) {
 	durationVars := []string{
 		"INGEST_INTERVAL",
 		"POST_INTERVAL",
+		"MATERIALIZED_VIEW_REFRESH_INTERVAL",
 		"RECONCILE_INTERVAL",
 		"REPOST_AFTER",
 		"TOML_INTERVAL",
@@ -658,6 +663,32 @@ func TestReconcileIntervalCanBeDisabled(t *testing.T) {
 	t.Setenv("RECONCILE_INTERVAL", "500ms")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "at least 1s") {
 		t.Fatalf("short RECONCILE_INTERVAL error = %v", err)
+	}
+}
+
+func TestMaterializedViewRefreshInterval(t *testing.T) {
+	setBase(t)
+	t.Setenv("MATERIALIZED_VIEW_REFRESH_INTERVAL", "0")
+	got, err := Load()
+	if err != nil {
+		t.Fatalf("Load() with MATERIALIZED_VIEW_REFRESH_INTERVAL=0: %v", err)
+	}
+	if got.MaterializedViewRefreshInterval != 0 {
+		t.Fatalf("MaterializedViewRefreshInterval = %v, want 0", got.MaterializedViewRefreshInterval)
+	}
+
+	t.Setenv("MATERIALIZED_VIEW_REFRESH_INTERVAL", "500ms")
+	got, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with MATERIALIZED_VIEW_REFRESH_INTERVAL=500ms: %v", err)
+	}
+	if got.MaterializedViewRefreshInterval != 500*time.Millisecond {
+		t.Fatalf("MaterializedViewRefreshInterval = %v, want 500ms", got.MaterializedViewRefreshInterval)
+	}
+
+	t.Setenv("MATERIALIZED_VIEW_REFRESH_INTERVAL", "-1m")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "must not be negative") {
+		t.Fatalf("negative MATERIALIZED_VIEW_REFRESH_INTERVAL error = %v", err)
 	}
 }
 

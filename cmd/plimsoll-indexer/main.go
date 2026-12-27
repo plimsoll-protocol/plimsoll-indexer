@@ -380,6 +380,16 @@ func run(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) err
 	}
 	jobs.startEvery(ctx, "ingest", cfg.IngestInterval, ingestLog, ingester.Run)
 
+	materializedViewLog := loggers.worker.With("job", "materialized_view_refresh")
+	if cfg.MaterializedViewRefreshInterval > 0 {
+		materializedViewLog.Info("scheduled materialized view refresh enabled",
+			"interval", cfg.MaterializedViewRefreshInterval,
+			"view", "latest_coverage")
+		jobs.startEvery(ctx, "materialized_view_refresh", cfg.MaterializedViewRefreshInterval, materializedViewLog, db.RefreshLatestCoverage)
+	} else {
+		materializedViewLog.Info("scheduled materialized view refresh disabled (MATERIALIZED_VIEW_REFRESH_INTERVAL=0)")
+	}
+
 	// Reporter registrations get their own cursor and a shorter interval, so a
 	// new reporter reaches /v1/reporters within about one ledger instead of
 	// waiting for the next reconcile pass. It runs once here, like the main

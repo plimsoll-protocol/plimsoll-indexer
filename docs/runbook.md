@@ -16,6 +16,7 @@ One process (`cmd/plimsoll-indexer`) runs these jobs and an HTTP server on
 | State reconciler | `reconcile` | `RECONCILE_INTERVAL` (15m) | no |
 | Reporter score decay | `reporter_score_decay` | `REPORTER_SCORE_INTERVAL` (1h) | no |
 | Event dead-letter retry | `event_dlq` | `EVENT_DLQ_INTERVAL` (1m) | no |
+| Materialized view refresh | `materialized_view_refresh` | `MATERIALIZED_VIEW_REFRESH_INTERVAL` (disabled) | no |
 | stellar.toml sync | `toml` | checked every minute, each asset refreshed every `TOML_INTERVAL` (6h) | no |
 | Coverage alerts | `webhooks` | `WEBHOOK_INTERVAL` (1m) | no |
 | Supply poster | `poster` | `POST_INTERVAL` (15m), reposts after `REPOST_AFTER` (6h) | yes, `SUPPLY_POSTER_SECRET` |

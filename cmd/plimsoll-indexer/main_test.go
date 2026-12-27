@@ -4,9 +4,55 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestScheduledJobDoesNotOverlapTicks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	jobs := &jobGroup{}
+	var running atomic.Int32
+	var overlapped atomic.Bool
+
+	jobs.startEvery(ctx, "overlap", 5*time.Millisecond, log, func(context.Context) error {
+		if running.Add(1) != 1 {
+			overlapped.Store(true)
+		}
+		time.Sleep(20 * time.Millisecond)
+		running.Add(-1)
+		return nil
+	})
+
+	time.Sleep(70 * time.Millisecond)
+	cancel()
+	jobs.wait(time.Second, log)
+	if overlapped.Load() {
+		t.Fatal("scheduled job overlapped a ticker")
+	}
+}
+
+func TestScheduledJobStopsOnShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	jobs := &jobGroup{}
+	stopped := make(chan struct{})
+
+	jobs.startEvery(ctx, "shutdown", time.Hour, log, func(ctx context.Context) error {
+		<-ctx.Done()
+		close(stopped)
+		return nil
+	})
+
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("scheduled job did not stop when shutdown was cancelled")
+	}
+	jobs.wait(time.Second, log)
+}
 
 func TestJobGroupWaitsForSlowJob(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
