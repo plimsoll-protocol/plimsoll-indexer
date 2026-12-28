@@ -55,6 +55,7 @@ var batchCommands = map[string]func(args []string) int{
 	"backfill-event-type": runBackfillEventTypeCommand,
 	"backup":              func(args []string) int { return runBackupCommand(args, os.Stdout, os.Stderr) },
 	"restore":             func(args []string) int { return runRestoreCommand(args, os.Stdout, os.Stderr) },
+	"post-supply":         runPostSupplyCommand,
 }
 
 func main() {

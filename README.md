@@ -89,6 +89,24 @@ go run ./cmd/plimsoll-indexer verify --sac <SAC_ADDRESS> [--indexer http://local
 
 The command fetches the asset's snapshot breakdown from the indexer, verifies the snapshot on-chain via Soroban RPC simulation (`get_supply`), checks its SHA-256 hash integrity, recomputes balances directly from Horizon, prints a formatted diff table, and exits `0` on match or `1` on mismatch. Network discovery is fetched automatically from `/v1/network`.
 
+### Posting supply without a database
+
+`post-supply` runs one pass of the supply poster with no Postgres: the same
+Horizon breakdown, cross-checks, hash and `post_supply` call, with each
+breakdown written to `<dir>/<hash>.json` instead of a table.
+
+```bash
+SUPPLY_POSTER_SECRET=S... go run ./cmd/plimsoll-indexer post-supply \
+  --asset PUSD:GBIE3ANCRVCBWETUZXWYKRMP27LQVJHX757XXAQUT3LYHVTNFPPPXEY4:CCHPT4TEJDPZQDSUVW3NP6A35ROGV4WEFZKT45SKWYCFZSUB7R5HIM7S \
+  --breakdowns ./breakdowns
+```
+
+`--rpc`, `--horizon`, `--ledger-id` and `--passphrase` default to the testnet
+deployment. The [Demo supply](.github/workflows/demo-supply.yml) workflow runs
+it twice a day for the demo assets, so the testnet demo's `is_covered` answers
+stay fresh even when no long-running instance is up. It needs the poster's key
+in the `DEMO_POSTER_SECRET` repository secret.
+
 ### Raw events and replay
 
 Ingestion keeps every event the two contracts emit in `raw_events` (id,

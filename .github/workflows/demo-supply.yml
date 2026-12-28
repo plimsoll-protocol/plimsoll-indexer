@@ -1,0 +1,63 @@
+name: Demo supply
+
+# The testnet demo's supply snapshots come from this indexer's poster. When the
+# hosted instance went down in November 2026 nothing posted for 52 days, every
+# snapshot aged past the demo vaults' max_age, and is_covered answered false
+# for PUSD, an asset backed at 102%. The reserve side was being restated on
+# schedule the whole time (plimsoll-contracts demo.yml); the supply side had a
+# single point of failure.
+#
+# This job is the same poster run once, with no database: `post-supply`
+# computes each demo asset's circulating supply from Horizon, posts it with the
+# breakdown hash, and keeps the breakdown bodies as an artifact so the hash on
+# chain can be recomputed. It needs the poster's key in DEMO_POSTER_SECRET.
+on:
+  schedule:
+    - cron: "17 3,15 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-supply
+  cancel-in-progress: false
+
+jobs:
+  post:
+    name: post demo supply
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SUPPLY_POSTER_SECRET: ${{ secrets.DEMO_POSTER_SECRET }}
+    steps:
+      - name: Is the poster key configured?
+        id: key
+        run: |
+          if [ -n "$SUPPLY_POSTER_SECRET" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::DEMO_POSTER_SECRET is not set, so the demo's supply snapshots will expire and is_covered will answer false."
+          fi
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.configured == 'true'
+      - uses: actions/setup-go@v5
+        if: steps.key.outputs.configured == 'true'
+        with:
+          go-version-file: go.mod
+      - name: Post supply for the demo assets
+        if: steps.key.outputs.configured == 'true'
+        run: |
+          go run ./cmd/plimsoll-indexer post-supply \
+            --asset PUSD:GBIE3ANCRVCBWETUZXWYKRMP27LQVJHX757XXAQUT3LYHVTNFPPPXEY4:CCHPT4TEJDPZQDSUVW3NP6A35ROGV4WEFZKT45SKWYCFZSUB7R5HIM7S \
+            --asset QUSD:GCCMGQ3UGITN2HUUSQKTDMBFZ34QQTKMODR56NT26JMPH2MHVYWZMXNE:CBSQEFG73RMUVEZ56EFEBCJ23WZNF6FFYXEAJKYG6SZCLKDZ5B2YXGHS \
+            --breakdowns breakdowns
+      - name: Keep the breakdowns
+        if: steps.key.outputs.configured == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: breakdowns-${{ github.run_id }}
+          path: breakdowns/
+          if-no-files-found: ignore
+          retention-days: 90
