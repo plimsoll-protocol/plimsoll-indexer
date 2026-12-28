@@ -153,7 +153,7 @@ func postSupply(args []string, getenv func(string) string, stdout, stderr io.Wri
 		fmt.Fprintln(stderr, "post-supply: SUPPLY_POSTER_SECRET is not a valid secret seed")
 		return 2
 	}
-	if err := os.MkdirAll(o.breakdownDir, 0o755); err != nil {
+	if err := os.MkdirAll(o.breakdownDir, 0o750); err != nil {
 		fmt.Fprintf(stderr, "post-supply: %v\n", err)
 		return 1
 	}
@@ -218,7 +218,7 @@ func (s *fileBreakdownStore) SaveBreakdown(_ context.Context, hash, _ string, bo
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, body, 0o644)
+	return os.WriteFile(p, body, 0o600)
 }
 
 func (s *fileBreakdownStore) ConfirmBreakdown(_ context.Context, hash string) error {
