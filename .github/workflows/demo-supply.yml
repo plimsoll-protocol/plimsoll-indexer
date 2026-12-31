@@ -9,15 +9,16 @@ name: Demo supply
 #
 # This job is the same poster run once, with no database: `post-supply`
 # computes each demo asset's circulating supply from Horizon, posts it with the
-# breakdown hash, and keeps the breakdown bodies as an artifact so the hash on
-# chain can be recomputed. It needs the poster's key in DEMO_POSTER_SECRET.
+# breakdown hash, and publishes each breakdown body to the `breakdowns` branch
+# so anyone can recompute the hash on chain; the web app reads them from there.
+# It needs the poster's key in DEMO_POSTER_SECRET.
 on:
   schedule:
     - cron: "17 3,15 * * *"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write # push to the breakdowns branch
 
 concurrency:
   group: demo-supply
@@ -53,6 +54,22 @@ jobs:
             --asset PUSD:GBIE3ANCRVCBWETUZXWYKRMP27LQVJHX757XXAQUT3LYHVTNFPPPXEY4:CCHPT4TEJDPZQDSUVW3NP6A35ROGV4WEFZKT45SKWYCFZSUB7R5HIM7S \
             --asset QUSD:GCCMGQ3UGITN2HUUSQKTDMBFZ34QQTKMODR56NT26JMPH2MHVYWZMXNE:CBSQEFG73RMUVEZ56EFEBCJ23WZNF6FFYXEAJKYG6SZCLKDZ5B2YXGHS \
             --breakdowns breakdowns
+      - name: Publish the breakdowns
+        if: steps.key.outputs.configured == 'true' && hashFiles('breakdowns/*.json') != ''
+        run: |
+          git fetch --depth 1 origin breakdowns
+          git worktree add --detach "$RUNNER_TEMP/archive" FETCH_HEAD
+          cp breakdowns/*.json "$RUNNER_TEMP/archive/"
+          cd "$RUNNER_TEMP/archive"
+          for f in *.json; do
+            [ "$(sha256sum "$f" | cut -d' ' -f1)" = "${f%.json}" ] || { echo "::error::$f does not match its hash"; exit 1; }
+          done
+          git add -- *.json
+          if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "chore: publish supply breakdowns"
+          git push origin HEAD:breakdowns
       - name: Keep the breakdowns
         if: steps.key.outputs.configured == 'true'
         uses: actions/upload-artifact@v4
