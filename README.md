@@ -35,7 +35,10 @@ One Go binary with five jobs and an HTTP API:
 | **Anomaly summary email** | Optional. Once a day at `ANOMALY_EMAIL_SEND_AT` (UTC), emails a summary of the previous 24 hours through SendGrid or Mailgun: supply drops, coverage shortfalls, stale supply, failed reserve-document checks, disputes, freezes and dead-lettered webhooks. Each day's summary is sent once, however many instances run. |
 | **stellar.toml sync** | Resolves each issuer's `home_domain`, reads its SEP-1 `stellar.toml`, and stores the matching `[[CURRENCIES]]` entry, including `attestation_of_reserve`. Successful fetches are SHA-256 tracked per issuer; changes are logged and can be delivered to registered webhooks. |
 
-**Live API:** https://plimsoll-indexer.onrender.com/v1/assets  
+**Hosted API:** none at the moment; the free-tier instance stopped answering in November 2026, so
+run the service locally (below). The testnet demo does not depend on it: supply is posted by
+the [Demo supply](.github/workflows/demo-supply.yml) workflow, and the web app reads the chain.  
+**Published breakdowns:** [`breakdowns` branch](https://github.com/plimsoll-protocol/plimsoll-indexer/tree/breakdowns)  
 **Docs:** https://plimsoll-protocol.gitbook.io/plimsoll-protocol-docs/
 
 | Repo | What it is |
@@ -53,7 +56,8 @@ One Go binary with five jobs and an HTTP API:
 ## Verifiable by design
 
 The poster is trusted to count, so its counting is checkable. The breakdown it
-hashed is served byte-for-byte at `/v1/breakdowns/{hash}`; `sha256` of that
+hashed is served byte-for-byte at `/v1/breakdowns/{hash}`, and for the testnet
+demo it is also published to the `breakdowns` branch; `sha256` of that
 body equals the `breakdown_hash` in the on-chain `supply_posted` event, and each
 bucket can be recomputed from Horizon's `/assets` endpoint.
 

@@ -10,9 +10,14 @@ name: Keep alive and check freshness
 # four hours, which is what a frequent cron on a small repo gets. Half-hourly is
 # what the monitor actually needs, and asking for what is wanted makes the gaps
 # between runs mean something.
+#
+# The schedule is off while there is no hosted instance: the one on Render
+# stopped answering in November 2026. The demo's supply is posted by
+# demo-supply.yml instead. Restore the cron when an instance is deployed again.
+#
+#   schedule:
+#     - cron: "7,37 * * * *"
 on:
-  schedule:
-    - cron: "7,37 * * * *"
   workflow_dispatch:
 
 permissions:
